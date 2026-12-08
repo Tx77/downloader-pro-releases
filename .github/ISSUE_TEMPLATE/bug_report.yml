@@ -1,0 +1,56 @@
+name: Bug Report
+description: Report a bug or crash in Downloader Pro
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Thanks for taking the time to file a bug report. Please fill out the details below so we can reproduce and fix the issue quickly.
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System & Architecture
+      options:
+        - Windows 11 (x64)
+        - Windows 10 (x64)
+        - macOS Apple Silicon (arm64)
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: App Version
+      description: Found in the window title bar or CONFIG -> Updates (e.g., 1.0.0)
+      placeholder: "1.0.0"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug clearly, including which feature (Download, Whisper ASR, OCR, LLM Analysis, Runtime Center, or Auto-Updater) was affected.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Open...
+        2. Click...
+        3. Observe error...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error Messages or Logs
+      description: Paste any error messages here. Please remove personal URLs, API keys, or cookies before submitting.
+      render: text

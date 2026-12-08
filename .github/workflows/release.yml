@@ -1,0 +1,204 @@
+name: Build and Publish Downloader Pro Releases
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  prepare-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Ensure GitHub Release exists on Tx77/downloader-pro-releases
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import urllib.error
+          import urllib.request
+
+          token = os.environ["GITHUB_TOKEN"].strip()
+          tag = os.environ["GITHUB_REF_NAME"].strip()
+          repo = "Tx77/downloader-pro-releases"
+          headers = {
+              "Accept": "application/vnd.github+json",
+              "Authorization": f"Bearer {token}",
+              "X-GitHub-Api-Version": "2022-11-28",
+              "User-Agent": "downloader-pro-release-bot",
+          }
+
+          body = "\n".join([
+              f"Downloader Pro {tag}",
+              "",
+              "### Installation Notes (Unsigned Open-Source Builds)",
+              "- **Windows x64**: Download `*-setup.exe`. If Windows SmartScreen appears, click **More info** -> **Run anyway**.",
+              "- **macOS Apple Silicon (arm64)**: Download `*-arm64.dmg`, drag **Downloader Pro** into **Applications**, and follow **First Launch Help.txt** inside the DMG (System Settings -> Privacy & Security -> **Open Anyway**, or run `xattr -cr \"/Applications/Downloader Pro.app\"`).",
+          ])
+
+          check_url = f"https://api.github.com/repos/{repo}/releases/tags/{tag}"
+          try:
+              with urllib.request.urlopen(urllib.request.Request(check_url, headers=headers), timeout=20) as resp:
+                  print(f"Release {tag} already exists (HTTP {resp.status})")
+                  raise SystemExit(0)
+          except urllib.error.HTTPError as exc:
+              if exc.code != 404:
+                  print(exc.read().decode("utf-8", errors="replace"))
+                  raise
+
+          create_url = f"https://api.github.com/repos/{repo}/releases"
+          payload = json.dumps({
+              "tag_name": tag,
+              "target_commitish": "main",
+              "name": f"Downloader Pro {tag}",
+              "body": body,
+              "draft": False,
+              "prerelease": False,
+          }).encode("utf-8")
+          req = urllib.request.Request(
+              create_url,
+              data=payload,
+              headers={**headers, "Content-Type": "application/json"},
+              method="POST",
+          )
+          with urllib.request.urlopen(req, timeout=20) as resp:
+              data = json.loads(resp.read().decode("utf-8"))
+              print(f"Created release {tag}: {data.get('html_url')}")
+          PY
+
+  release:
+    needs: [prepare-release]
+    if: always() && (needs.prepare-release.result == 'success' || needs.prepare-release.result == 'skipped')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: win
+            arch: x64
+            bin_platform: win-x64
+          - os: macos-15
+            platform: mac
+            arch: arm64
+            bin_platform: darwin-arm64
+    runs-on: ${{ matrix.os }}
+    env:
+      ELECTRON_MIRROR: https://github.com/electron/electron/releases/download/
+      ELECTRON_BUILDER_BINARIES_MIRROR: https://github.com/electron-userland/electron-builder-binaries/releases/download/
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 8
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Setup pinned runtime binaries (Windows x64)
+        if: matrix.platform == 'win'
+        shell: pwsh
+        run: |
+          node scripts/setup-dev-bins.mjs --platform win-x64
+          pnpm run build:splash
+
+      - name: Setup pinned yt-dlp & build Metal whisper-cli + LGPL FFmpeg (macOS arm64)
+        if: matrix.platform == 'mac'
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/setup-dev-bins.mjs --platform darwin-arm64
+          mkdir -p /tmp/dp-build && cd /tmp/dp-build
+
+          # 1. Build Metal-enabled static whisper-cli (whisper.cpp b5907)
+          git clone --depth 1 --branch b5907 https://github.com/ggml-org/whisper.cpp.git
+          cmake -S whisper.cpp -B whisper.cpp/build \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DGGML_METAL=ON \
+            -DGGML_METAL_EMBED_LIBRARY=ON \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DWHISPER_BUILD_SERVER=OFF \
+            -DWHISPER_BUILD_TESTS=OFF
+          cmake --build whisper.cpp/build --target whisper-cli -j"$(sysctl -n hw.ncpu)"
+          cp whisper.cpp/build/bin/whisper-cli "${GITHUB_WORKSPACE}/resources/bin/darwin-arm64/whisper-cli"
+
+          # 2. Build minimal LGPL ffmpeg + ffprobe (no --enable-gpl)
+          brew install pkg-config nasm
+          FFMPEG_VER="7.1.1"
+          # Pin the verified source tarball SHA256 in repo variable FFMPEG_SRC_SHA256 (Settings -> Variables)
+          FFMPEG_SHA256="${{ vars.FFMPEG_SRC_SHA256 }}"
+          if [ -z "${FFMPEG_SHA256}" ]; then
+            echo "::error::Repository variable FFMPEG_SRC_SHA256 is not set; refusing to build unverified FFmpeg source"
+            exit 1
+          fi
+          curl -fsSL "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VER}.tar.xz" -o ffmpeg.tar.xz
+          echo "${FFMPEG_SHA256}  ffmpeg.tar.xz" | shasum -a 256 -c -
+          tar -xf ffmpeg.tar.xz
+          cd "ffmpeg-${FFMPEG_VER}"
+          ./configure \
+            --prefix=/tmp/dp-ffmpeg-out \
+            --arch=arm64 \
+            --disable-gpl \
+            --disable-nonfree \
+            --enable-videotoolbox \
+            --disable-doc \
+            --disable-debug \
+            --enable-ffmpeg \
+            --enable-ffprobe
+          make -j"$(sysctl -n hw.ncpu)"
+          make install
+          cp /tmp/dp-ffmpeg-out/bin/ffmpeg "${GITHUB_WORKSPACE}/resources/bin/darwin-arm64/ffmpeg"
+          cp /tmp/dp-ffmpeg-out/bin/ffprobe "${GITHUB_WORKSPACE}/resources/bin/darwin-arm64/ffprobe"
+          chmod +x "${GITHUB_WORKSPACE}/resources/bin/darwin-arm64/"*
+
+      - name: Verify binaries & LGPL compliance
+        run: node scripts/setup-dev-bins.mjs --platform ${{ matrix.bin_platform }} --verify-only --strict-lgpl
+
+      - name: Run unit tests
+        run: node --test tests/runtime-phase-b.test.mjs tests/i18n-phase-c.test.mjs tests/updater-phase-d.test.mjs
+
+      - name: Typecheck & build Electron app
+        run: pnpm run build
+
+      - name: Package & publish installer (tag push)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: >-
+          npx electron-builder --${{ matrix.platform }} --${{ matrix.arch }} --publish always
+
+      - name: Package installer (manual dispatch)
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        run: >-
+          npx electron-builder --${{ matrix.platform }} --${{ matrix.arch }} --publish never
+
+      - name: Upload installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: downloader-pro-${{ matrix.bin_platform }}-dist
+          path: |
+            dist/*.exe
+            dist/*.dmg
+            dist/*.zip
+            dist/*.blockmap
+            dist/latest*.yml
+          if-no-files-found: ignore

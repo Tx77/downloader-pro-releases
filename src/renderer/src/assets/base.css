@@ -1,0 +1,233 @@
+/* =========================================================
+   Marathon Graphic Realism — Industrial HUD Design System V4
+   Deep Matte Charcoal + Crisp Bone-Gray + Acid Chartreuse
+   ========================================================= */
+:root {
+  /* Calibrated Deep Charcoal Surfaces (Razor-sharp contrast, zero muddy haze) */
+  --bg-void: #080a09;
+  --bg-dark: #0c0f0e;
+  --bg-rail: #0f1311;
+  --bg-panel: #131816;
+  --bg-card: #181e1b;
+  --bg-elevated: #202723;
+  --bg-hover: #262f2a;
+  --bg-input: #0b0e0d;
+
+  /* Crisp Marathon Acid Chartreuse (High-clarity restrained accent) */
+  --primary: #c2e528;
+  --primary-hover: #d3f342;
+  --primary-dim: #8aa61e;
+  --primary-olive: rgba(194, 229, 40, 0.09);
+  --primary-20: rgba(194, 229, 40, 0.15);
+  --primary-10: rgba(194, 229, 40, 0.07);
+  --primary-border: rgba(194, 229, 40, 0.52);
+  --on-primary: #090b0a;
+
+  /* Signature Marathon Bone-Gray (Active Tactical Switch & Display Headlines) */
+  --bone: #d6dcd2;
+  --bone-soft: #c2cabd;
+  --bone-dim: #929c90;
+
+  /* Typography Colors */
+  --text-main: #e6ebe4;
+  --text-sub: #8b968c;
+  --text-muted: #59635b;
+  --text-secondary: #8b968c;
+
+  /* Crisp Exposed Architectural Grid Borders */
+  --border: #252e29;
+  --border-strong: #39463e;
+  --border-subtle: #1b221e;
+
+  /* Calibrated Semantic Colors */
+  --error: #e05a52;
+  --error-bg: rgba(224, 90, 82, 0.12);
+  --error-border: rgba(224, 90, 82, 0.45);
+  --warn: #d8a23c;
+  --warn-bg: rgba(216, 162, 60, 0.12);
+  --warn-border: rgba(216, 162, 60, 0.45);
+
+  /* Industrial Geometry */
+  --radius-xs: 1px;
+  --radius-sm: 2px;
+  --radius-md: 3px;
+
+  /* Typography (Bundled local Barlow Condensed + JetBrains Mono + Noto Sans SC) */
+  --font-display: 'Barlow Condensed', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --font-sans: 'Noto Sans SC', 'PingFang SC', 'Segoe UI', 'Microsoft YaHei', sans-serif;
+  --font-mono: 'JetBrains Mono', 'Noto Sans SC', 'Cascadia Code', Consolas, monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body,
+html,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background-color: var(--bg-void);
+  color: var(--text-main);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.5;
+  text-rendering: optimizeLegibility;
+  user-select: none;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+}
+
+/* Slim Marathon Industrial Scrollbar — Hidden at rest, reveals on hover */
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: transparent;
+  border-radius: 0;
+  transition: background-color 0.2s ease;
+}
+
+*:hover::-webkit-scrollbar-thumb {
+  background-color: rgba(89, 108, 96, 0.58);
+}
+
+*:hover::-webkit-scrollbar-thumb:hover {
+  background-color: var(--primary);
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+::selection {
+  background: var(--primary);
+  color: var(--on-primary);
+}
+
+/* Shared Micro-Utilities & Marathon Graphic Textures */
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.hud-label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+/* Diagonal Caution Hatch Pattern (/////) */
+.hatch-strip {
+  height: 6px;
+  background-image: repeating-linear-gradient(
+    -45deg,
+    #35403a 0px,
+    #35403a 3.5px,
+    transparent 3.5px,
+    transparent 7px
+  );
+}
+
+.hatch-strip.accent {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    var(--primary) 0px,
+    var(--primary) 3.5px,
+    transparent 3.5px,
+    transparent 7px
+  );
+  opacity: 0.94;
+}
+
+.hatch-strip.animated {
+  background-size: 9.9px 9.9px;
+  animation: hatchScroll 0.75s linear infinite;
+}
+
+/* Dot-Matrix Texture */
+.dot-matrix {
+  background-image: radial-gradient(rgba(194, 229, 40, 0.18) 1px, transparent 1px);
+  background-size: 9px 9px;
+}
+
+.dot-matrix-subtle {
+  background-image: radial-gradient(rgba(214, 220, 210, 0.13) 1px, transparent 1px);
+  background-size: 8px 8px;
+}
+
+/* =========================================================
+   Keyframes — Industrial Motion & Download Telemetry
+   ========================================================= */
+@keyframes spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.spin-icon {
+  animation: spin 1s linear infinite;
+}
+
+@keyframes hatchScroll {
+  from { background-position: 0 0; }
+  to { background-position: 19.8px 0; }
+}
+
+@keyframes ledPulse {
+  0%, 100% {
+    opacity: 1;
+    box-shadow: 0 0 0 0 rgba(194, 229, 40, 0.6);
+  }
+  50% {
+    opacity: 0.45;
+    box-shadow: 0 0 7px 2px rgba(194, 229, 40, 0.35);
+  }
+}
+
+@keyframes segmentLeadingPulse {
+  0%, 100% {
+    opacity: 1;
+    filter: brightness(1.22);
+  }
+  50% {
+    opacity: 0.4;
+    filter: brightness(0.8);
+  }
+}
+
+@keyframes scanSweep {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(340%); }
+}
+
+@keyframes oscDash {
+  from { stroke-dashoffset: 0; }
+  to { stroke-dashoffset: -48; }
+}
+
+@keyframes barBounce {
+  0%, 100% { transform: scaleY(0.25); }
+  50% { transform: scaleY(1); }
+}
+
+@keyframes borderGlowPulse {
+  0%, 100% { filter: drop-shadow(0 0 0 rgba(194, 229, 40, 0)); }
+  50% { filter: drop-shadow(0 0 4px rgba(194, 229, 40, 0.25)); }
+}

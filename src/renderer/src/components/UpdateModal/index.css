@@ -1,0 +1,224 @@
+.update-modal-box {
+  width: 560px;
+  max-width: 94vw;
+  gap: 14px;
+}
+
+.update-hero {
+  border: 1px solid var(--border-strong);
+  background: rgba(12, 16, 14, 0.78);
+  position: relative;
+}
+
+.update-hero-bar {
+  height: 2px;
+  background: linear-gradient(90deg, var(--primary), transparent);
+}
+
+.update-hero-body {
+  padding: 12px 14px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.update-hero-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--bone);
+  letter-spacing: 0.02em;
+}
+
+.update-version-row {
+  margin-top: 6px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.update-ver-pill {
+  padding: 2px 7px;
+  border: 1px solid var(--border-strong);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-sub);
+}
+
+.update-ver-pill.target {
+  border-color: var(--primary);
+  color: var(--primary);
+  background: rgba(203, 255, 77, 0.08);
+}
+
+.update-badge {
+  padding: 2px 8px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  border: 1px solid var(--border-strong);
+  color: var(--text-sub);
+  white-space: nowrap;
+}
+
+.update-badge.info {
+  border-color: rgba(100, 210, 255, 0.55);
+  color: #7ee3ff;
+}
+
+.update-badge.success {
+  border-color: rgba(203, 255, 77, 0.65);
+  color: var(--primary);
+}
+
+.update-badge.accent {
+  border-color: var(--primary);
+  color: var(--primary);
+  background: rgba(203, 255, 77, 0.08);
+}
+
+.update-badge.danger {
+  border-color: rgba(255, 92, 92, 0.7);
+  color: #ff8080;
+}
+
+.update-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 11px;
+  font-size: 12px;
+  line-height: 1.45;
+  border: 1px solid var(--border-strong);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.update-banner.warn {
+  border-color: rgba(255, 196, 61, 0.45);
+  background: rgba(255, 196, 61, 0.07);
+  color: #ffd97d;
+}
+
+.update-banner.ok {
+  border-color: rgba(203, 255, 77, 0.45);
+  background: rgba(203, 255, 77, 0.07);
+  color: var(--bone);
+}
+
+.update-banner.fail {
+  border-color: rgba(255, 92, 92, 0.55);
+  background: rgba(255, 92, 92, 0.09);
+  color: #ff9c9c;
+}
+
+.update-size-card,
+.update-progress-card,
+.update-notes-wrap {
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.02);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.update-size-head,
+.update-progress-head,
+.update-notes-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--bone);
+}
+
+.update-size-meta,
+.update-progress-telemetry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-sub);
+}
+
+.update-ratio-track,
+.update-bar-track {
+  height: 6px;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.update-ratio-delta,
+.update-bar-fill {
+  height: 100%;
+  background: var(--primary);
+  transition: width 0.2s ease;
+}
+
+.update-details summary {
+  cursor: pointer;
+  font-size: 11px;
+  color: var(--text-sub);
+  margin-top: 4px;
+}
+
+.update-details pre {
+  margin: 6px 0 0;
+  white-space: pre-wrap;
+  word-break: break-all;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--bone-dim);
+}
+
+.update-notes-body {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--bone-dim);
+  white-space: pre-wrap;
+  overflow-y: auto;
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+
+.update-notes-body.collapsed {
+  max-height: 92px;
+}
+
+.update-notes-body.expanded {
+  max-height: 240px;
+}
+
+.update-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.update-footer-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.update-spin {
+  animation: updateSpin 1s linear infinite;
+}
+
+@keyframes updateSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}

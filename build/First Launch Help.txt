@@ -1,0 +1,45 @@
+Downloader Pro for macOS - First Launch
+=======================================
+
+1. Drag "Downloader Pro" into the Applications folder.
+2. Open "Downloader Pro" from Applications.
+3. If macOS says it cannot verify the app:
+   - Click "Done" (do NOT click "Move to Trash").
+   - Open System Settings -> Privacy & Security.
+   - Scroll to Security, click "Open Anyway", then confirm.
+4. If "Open Anyway" is not listed: double-click Downloader Pro once more
+   so macOS blocks it again, then repeat step 3. The button only appears
+   after a blocked attempt, and stays for about an hour.
+
+Terminal alternative (only after step 1):
+
+   xattr -cr "/Applications/Downloader Pro.app" && open "/Applications/Downloader Pro.app"
+
+If that prints "No such file", Downloader Pro has not been moved to
+Applications yet: do step 1 first.
+
+macOS checks apps downloaded from the internet once. A first-launch warning
+does not mean the app is damaged.
+
+------------------------------------------------------------------
+
+中文说明
+
+1. 把「Downloader Pro」拖进「应用程序」文件夹。
+2. 从「应用程序」里打开 Downloader Pro。
+3. 如果 macOS 提示「无法验证」：
+   - 点「完成」（不要点「移到废纸篓」）。
+   - 打开「系统设置 → 隐私与安全性」。
+   - 滚到「安全性」，点「仍要打开」，输入密码确认。
+4. 如果列表里没有「仍要打开」：回到应用程序再双击一次 Downloader Pro，
+   让它被拦一次，然后重复第 3 步。这个按钮只在拦截后出现，并保留约一小时。
+
+终端命令（仅在完成第 1 步后可用）：
+
+   xattr -cr "/Applications/Downloader Pro.app" && open "/Applications/Downloader Pro.app"
+
+如果提示 No such file，说明 Downloader Pro 还没放进「应用程序」，请先做第 1 步。
+
+macOS 会对从网络下载的应用做一次检查；首次打开被拦一次不代表文件损坏。
+
+Releases: https://github.com/Tx77/downloader-pro-releases

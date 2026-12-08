@@ -1,0 +1,109 @@
+appId: com.tx77.downloader-pro
+productName: Downloader Pro
+directories:
+  buildResources: build
+# Harden Electron Fuses on all platforms and ad-hoc sign macOS bundle when no Developer ID cert is configured
+afterPack: build/afterPack.cjs
+files:
+  - '!**/.vscode/*'
+  - '!src/*'
+  - '!tests/*'
+  - '!scripts/*'
+  - '!docs/*'
+  - '!.github/*'
+  - '!electron.vite.config.{js,ts,mjs,cjs}'
+  - '!{.eslintcache,eslint.config.mjs,.prettierignore,.prettierrc.yaml,dev-app-update.yml,CHANGELOG.md,README.md}'
+  - '!{.env,.env.*,.npmrc,pnpm-lock.yaml}'
+  - '!{tsconfig.json,tsconfig.node.json,tsconfig.web.json}'
+  - out
+
+extraResources:
+  - from: resources/ocr
+    to: ocr
+    filter:
+      - '**/*'
+
+win:
+  executableName: DownloaderPro
+  target: nsis
+  icon: build/icon.ico
+  extraResources:
+    - from: resources/bin/win-x64
+      to: bin/win-x64
+      filter:
+        - '**/*'
+        - '!*.old'
+        - '!whisper-server*'
+        - '!**/whisper-server*'
+        - '!ggml-vulkan.dll'
+        - '!**/ggml-vulkan.dll'
+        - '!models/**'
+
+nsis:
+  artifactName: ${name}-${version}-setup.${ext}
+  shortcutName: ${productName}
+  uninstallDisplayName: ${productName}
+  createDesktopShortcut: always
+  oneClick: true
+  perMachine: false
+  include: build/installer.nsh
+  language: "1033"
+  installerLanguages:
+    - en_US
+    - zh_CN
+  installerIcon: build/icon.ico
+  installerHeaderIcon: build/icon.ico
+
+mac:
+  icon: build/icon.icns
+  category: public.app-category.utilities
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  hardenedRuntime: false
+  notarize: false
+  extraResources:
+    - from: resources/bin/darwin-arm64
+      to: bin/darwin-arm64
+      filter:
+        - '**/*'
+        - '!whisper-server*'
+        - '!**/whisper-server*'
+        - '!models/**'
+  target:
+    - target: dmg
+      arch:
+        - arm64
+    - target: zip
+      arch:
+        - arm64
+  extendInfo:
+    NSDownloadsFolderUsageDescription: Downloader Pro needs access to your Downloads folder to save downloaded videos and analysis archives.
+    NSDocumentsFolderUsageDescription: Downloader Pro needs access to your Documents folder to import or export transcripts and models.
+
+dmg:
+  artifactName: ${name}-${version}-${arch}.${ext}
+  title: "Downloader Pro Installer"
+  window:
+    width: 560
+    height: 480
+  contents:
+    - x: 150
+      y: 220
+    - x: 410
+      y: 220
+      type: link
+      path: /Applications
+    - x: 280
+      y: 360
+      type: file
+      path: build/First Launch Help.txt
+
+publish:
+  provider: github
+  owner: Tx77
+  repo: downloader-pro-releases
+  releaseType: release
+
+npmRebuild: false
+electronDownload:
+  mirror: https://npmmirror.com/mirrors/electron/

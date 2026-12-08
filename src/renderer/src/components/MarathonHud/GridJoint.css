@@ -1,0 +1,9 @@
+.m-grid-joint {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  color: #637569;
+  pointer-events: none;
+  z-index: 35;
+  display: block;
+  overflow: visible;
+}

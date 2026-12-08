@@ -1,0 +1,29 @@
+name: Feature Request
+description: Suggest a new feature or enhancement for Downloader Pro
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement
+      description: What problem or workflow gap does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed Solution
+      description: Describe how you would like this feature to behave.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Any alternative approaches or workarounds you have tried.
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional Context
+      description: Platform details, mockups, or upstream references if applicable.
