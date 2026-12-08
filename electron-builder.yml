@@ -55,6 +55,7 @@ nsis:
   installerHeaderIcon: build/icon.ico
 
 mac:
+  artifactName: ${name}-${version}-${arch}-mac.${ext}
   icon: build/icon.icns
   category: public.app-category.utilities
   entitlements: build/entitlements.mac.plist

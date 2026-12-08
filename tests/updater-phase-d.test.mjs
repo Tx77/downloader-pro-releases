@@ -252,7 +252,7 @@ test('packaging config: afterPack fuses/ad-hoc signing, help text, builder yml a
   assert.ok(help.includes('Downloader Pro.app') && help.includes('xattr -cr'))
 
   const yml = readFileSync(join(ROOT, 'electron-builder.yml'), 'utf8')
-  for (const needle of ['afterPack: build/afterPack.cjs', 'downloader-pro-releases', 'arm64', 'First Launch Help.txt', 'resources/bin/darwin-arm64', 'resources/bin/win-x64']) {
+  for (const needle of ['afterPack: build/afterPack.cjs', 'downloader-pro-releases', 'arm64', '${name}-${version}-${arch}-mac.${ext}', 'First Launch Help.txt', 'resources/bin/darwin-arm64', 'resources/bin/win-x64']) {
     assert.ok(yml.includes(needle), `electron-builder.yml missing ${needle}`)
   }
 
