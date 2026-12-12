@@ -8,7 +8,7 @@ English | [简体中文](README.zh-CN.md)
 
 ## Key Features
 
-- **Multi-Site Video, Audio & Subtitle Downloads**: Powered by `yt-dlp` and a built-in HLS stream sniffer, with configurable network proxy modes (`Direct`, `System`, or `Custom`) shared across downloads, runtime/model installers, and app updates.
+- **Multi-Site Video, Audio & Subtitle Downloads**: Powered by `yt-dlp` and a built-in HLS sniffer with 12-thread concurrent segment downloading, in-memory AES-128 decryption, `.hls-cache` segment-level resume, unified pause/resume across engines, tactical batch queue operations, and configurable network proxy modes (`System` by default, `Direct`, or `Custom`) shared across downloads, runtime/model installers, and app updates.
 - **Local Whisper ASR Transcription**: Runs `whisper.cpp` locally across six preset models (`tiny`, `base`, `small`, `medium`, `large-v3-turbo`, `large-v3`).
   - **Windows x64**: Includes a baseline CPU engine out of the box and supports one-click on-demand Vulkan GPU engine installation with automatic CPU fallback.
   - **macOS Apple Silicon (`arm64`)**: Uses native Metal GPU acceleration out of the box.

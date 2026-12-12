@@ -444,6 +444,13 @@
 
 .telemetry-giant-num .accent-num {
   color: var(--primary);
+  margin-right: 2px;
+}
+
+.telemetry-cap {
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--text-sub);
   margin-right: 6px;
 }
 
@@ -460,6 +467,15 @@
   color: var(--bone-soft);
   letter-spacing: 0.03em;
   white-space: nowrap;
+}
+
+.telemetry-rate-label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-sub);
+  letter-spacing: 0.06em;
+  margin-right: 2px;
 }
 
 .osc-box {
@@ -701,6 +717,104 @@
   padding-bottom: 10px;
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
+  transition: border-color 0.15s;
+}
+
+.queue-toolbar.batch-active {
+  border-bottom-color: var(--primary);
+}
+
+.queue-toolbar-actions,
+.queue-batch-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+
+.queue-action-btn {
+  background: var(--bg-panel);
+  border: 1px solid var(--border-strong);
+  color: var(--bone-soft);
+  padding: 5px 10px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  transition: all 0.14s;
+}
+
+.queue-action-btn:hover:not(:disabled) {
+  border-color: var(--bone);
+  color: var(--bone);
+  background: var(--bg-elevated);
+}
+
+.queue-action-btn.accent {
+  border-color: var(--primary-dim);
+  color: var(--primary);
+  background: var(--primary-10);
+}
+
+.queue-action-btn.accent:hover:not(:disabled) {
+  border-color: var(--primary);
+  background: var(--primary-20);
+}
+
+.queue-action-btn.danger {
+  border-color: var(--error-border);
+  color: var(--error);
+  background: transparent;
+}
+
+.queue-action-btn.danger:hover:not(:disabled) {
+  background: var(--error-bg);
+}
+
+.queue-action-btn.done {
+  background: var(--bone);
+  border-color: var(--bone);
+  color: var(--on-primary);
+}
+
+.queue-action-btn.done:hover:not(:disabled) {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--on-primary);
+}
+
+.queue-action-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.queue-select-indicator {
+  width: 12px;
+  height: 12px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-dark);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.queue-select-indicator.checked {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--on-primary);
+}
+
+.queue-select-indicator.partial::after {
+  content: '';
+  width: 6px;
+  height: 2px;
+  background: var(--primary);
 }
 
 .queue-filter-group {
@@ -799,6 +913,27 @@
   background: var(--error-border);
 }
 
+.m-task-shell.batch-mode {
+  opacity: 0.76;
+  cursor: pointer;
+  transition: opacity 0.14s, background-color 0.16s, box-shadow 0.16s;
+}
+
+.m-task-shell.batch-mode:hover {
+  opacity: 0.94;
+}
+
+.m-task-shell.batch-mode.is-selected {
+  opacity: 1;
+  background: var(--bone);
+  box-shadow: 0 0 18px rgba(235, 240, 232, 0.08);
+}
+
+.m-task-shell.batch-mode.is-selected .m-task-card {
+  background: #141b13;
+  box-shadow: inset 3px 0 0 var(--primary);
+}
+
 .m-task-card {
   display: grid;
   grid-template-columns: 76px 1fr;
@@ -829,6 +964,38 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+.m-task-index-col.selectable {
+  cursor: pointer;
+  user-select: none;
+}
+
+.m-task-index-col.selectable:hover .m-task-num {
+  color: var(--bone);
+}
+
+.m-task-select-box {
+  width: 14px;
+  height: 14px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-dark);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--on-primary);
+  flex-shrink: 0;
+  transition: all 0.12s;
+}
+
+.m-task-index-col.selectable:hover .m-task-select-box:not(.is-checked) {
+  border-color: var(--bone-dim);
+}
+
+.m-task-select-box.is-checked {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--on-primary);
 }
 
 .m-task-num {

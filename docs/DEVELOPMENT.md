@@ -12,6 +12,7 @@
 src/
 ├── shared/
 │   ├── app-meta.ts         # Centralized product name, repo slugs, and shared network types
+│   ├── download-progress.ts# Pure progress state machine and multi-task ETA helpers
 │   ├── runtime-types.ts    # Runtime & Model Center IPC contracts
 │   └── runtime-catalog.ts  # Whisper model catalog, Deno & Vulkan engine SHA256 manifests
 ├── main/                   # Electron main process, download-manager, runtime-manager, pipeline

@@ -25,6 +25,8 @@ export interface HlsSniffData {
   thumbnail: string
   videos: HlsVideo[]
   candidates: number
+  userAgent?: string
+  cookie?: string
 }
 
 interface ConfirmHlsModalProps {

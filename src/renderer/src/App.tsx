@@ -20,9 +20,17 @@ import {
   Sparkles,
   Globe,
   Languages,
-  ArrowUpCircle
+  ArrowUpCircle,
+  Check
 } from 'lucide-react'
 import { APP_META, type NetworkProxyMode } from '../../shared/app-meta'
+import {
+  computeMappedProgress,
+  createProgressTracker,
+  parseProgressLogChunk,
+  pickMaxActiveEta,
+  type ProgressTrackerState
+} from '../../shared/download-progress'
 import type { RuntimeSection } from '../../shared/runtime-types'
 import { isVersionNewer, type UpdateStatus } from '../../shared/updater-types'
 import './assets/base.css'
@@ -64,6 +72,8 @@ interface DownloadTask {
   m3u8Url?: string
   referer?: string
   durationSec?: number
+  userAgent?: string
+  cookie?: string
 }
 
 interface SubtitleSegment {
@@ -98,6 +108,14 @@ function formatSpeed(mbPerSec: number): string {
   if (!mbPerSec || mbPerSec <= 0) return '0.0 KB/s'
   if (mbPerSec < 1) return `${(mbPerSec * 1024).toFixed(1)} KB/s`
   return `${mbPerSec.toFixed(1)} MB/s`
+}
+
+function cleanIpcError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err ?? '')
+  return raw
+    .replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, '')
+    .replace(/^Error:\s*/i, '')
+    .trim()
 }
 
 function sanitizeDisplayUnits(text: string): string {
@@ -190,7 +208,7 @@ function App(): JSX.Element {
   const [savePath, setSavePath] = useState('')
   const [sessData, setSessData] = useState('')
   const [maxConcurrent, setMaxConcurrent] = useState(5)
-  const [networkMode, setNetworkMode] = useState<NetworkProxyMode>('direct')
+  const [networkMode, setNetworkMode] = useState<NetworkProxyMode>('system')
   const [networkProxyUrl, setNetworkProxyUrl] = useState('')
   const [networkSaving, setNetworkSaving] = useState(false)
   const [networkFeedback, setNetworkFeedback] = useState<{ ok: boolean; message: string } | null>(
@@ -219,6 +237,10 @@ function App(): JSX.Element {
 
   const [hlsData, setHlsData] = useState<HlsSniffData | null>(null)
   const [isHlsModalOpen, setIsHlsModalOpen] = useState(false)
+  const [retryingTaskIds, setRetryingTaskIds] = useState<string[]>([])
+  const [batchMode, setBatchMode] = useState(false)
+  const [selectedTaskIds, setSelectedTaskIds] = useState<string[]>([])
+  const lastSelectedIdRef = useRef<string | null>(null)
 
   const [globalLogs, setGlobalLogs] = useState<string[]>([])
   const [ytdlpUpdating, setYtdlpUpdating] = useState(false)
@@ -248,18 +270,7 @@ function App(): JSX.Element {
   const tasksLoadedRef = useRef(false)
   const maxStreamMbRef = useRef<Record<string, number>>({})
   const lastFileRef = useRef<Record<string, string>>({})
-  const progressTrackRef = useRef<
-    Record<
-      string,
-      {
-        streamIndex: number
-        lastRawPct: number
-        lastMappedPct: number
-        isSubtitlePhase: boolean
-        isMerging: boolean
-      }
-    >
-  >({})
+  const progressTrackRef = useRef<Record<string, ProgressTrackerState>>({})
 
   const [deleteTargets, setDeleteTargets] = useState<DownloadTask[]>([])
   const [deleteMode, setDeleteMode] = useState<'single' | 'bulk'>('single')
@@ -292,7 +303,7 @@ function App(): JSX.Element {
 
       const netCfg = await window.electron.getNetworkConfig?.()
       if (netCfg) {
-        setNetworkMode(netCfg.mode || 'direct')
+        setNetworkMode(netCfg.mode || 'system')
         setNetworkProxyUrl(netCfg.customUrl || '')
       }
 
@@ -324,74 +335,29 @@ function App(): JSX.Element {
       )
     })
 
-    window.electron.onProgress(({ id, log, percent, totalSize }) => {
-      const tracker = (progressTrackRef.current[id] ||= {
-        streamIndex: 0,
-        lastRawPct: 0,
-        lastMappedPct: 0,
-        isSubtitlePhase: false,
-        isMerging: false
-      })
+    window.electron.onProgress(
+      ({
+        id,
+        log,
+        percent,
+        totalSize,
+        downloadedSize: payloadDownloadedSize,
+        speed: payloadSpeed,
+        speedMb: payloadSpeedMb
+      }) => {
+      const tracker = (progressTrackRef.current[id] ||= createProgressTracker())
+      const parsed = parseProgressLogChunk(log, tracker)
+      const parsedRawPct = parsed.parsedRawPct
+      const parsedTotal = parsed.parsedTotal
+      const parsedEta = parsed.parsedEta
 
-      let parsedRawPct: number | null = null
-      let parsedTotal: string | null = null
       let parsedSpeedText: string | null = null
       let parsedSpeedMb: number | null = null
-      let parsedEta: string | null = null
-
-      if (log) {
-        const lines = String(log).split(/[\r\n]+/)
-        for (const rawLine of lines) {
-          const line = rawLine.trim()
-          if (!line) continue
-
-          if (
-            /Writing video (?:subtitles|automatic captions) to:/i.test(line) ||
-            /\[download\]\s+Destination:.*\.(srt|vtt|ass|ttml)$/i.test(line)
-          ) {
-            tracker.isSubtitlePhase = true
-            continue
-          }
-
-          if (/\[download\]\s+Destination:.*\.(mp4|webm|mkv|m4a|mp3|opus|flv|ts)$/i.test(line)) {
-            if (tracker.isSubtitlePhase) {
-              tracker.isSubtitlePhase = false
-            } else if (tracker.lastRawPct > 5) {
-              tracker.streamIndex = Math.min(tracker.streamIndex + 1, 1)
-              tracker.lastRawPct = 0
-            }
-            continue
-          }
-
-          if (/\[(?:ffmpeg|Merger)\]/i.test(line) || /Merging formats into/i.test(line)) {
-            tracker.isMerging = true
-            continue
-          }
-
-          const pctMatch = line.match(/\[download\]\s+(\d{1,3}(?:\.\d+)?)%/)
-          if (pctMatch) {
-            const p = parseFloat(pctMatch[1])
-            if (!isNaN(p)) parsedRawPct = Math.min(100, Math.max(0, p))
-          }
-
-          const sizeMatch = line.match(/\bof\s+(?:~\s*)?([\d.]+\s*[KMGTP]?i?B)\b/i)
-          if (sizeMatch?.[1]) {
-            parsedTotal = sizeMatch[1].replace(/\s+/g, '')
-          }
-
-          const spdMatch = line.match(/\bat\s+([\d.]+)\s*([KMGT])?i?B\/s/i)
-          if (spdMatch) {
-            const spdMb = speedTextToMb(spdMatch[0])
-            if (spdMb > 0) {
-              parsedSpeedMb = spdMb
-              parsedSpeedText = formatSpeed(spdMb)
-            }
-          }
-
-          const etaMatch = line.match(/\bETA\s+(\d{1,2}:\d{2}(?::\d{2})?)/i)
-          if (etaMatch?.[1]) {
-            parsedEta = etaMatch[1]
-          }
+      if (parsed.parsedSpeedRaw) {
+        const spdMb = speedTextToMb(parsed.parsedSpeedRaw)
+        if (spdMb > 0) {
+          parsedSpeedMb = spdMb
+          parsedSpeedText = formatSpeed(spdMb)
         }
       }
 
@@ -403,9 +369,10 @@ function App(): JSX.Element {
         if (mb > 0) {
           streamMb = mb
           const prevMax = maxStreamMbRef.current[id] || 0
-          const maxMb = Math.max(prevMax, mb)
-          maxStreamMbRef.current[id] = maxMb
-          shownSize = mbToText(maxMb)
+          const nextMb =
+            tracker.streamIndex === 0 && parsed.isEstimatedTotal ? mb : Math.max(prevMax, mb)
+          maxStreamMbRef.current[id] = nextMb
+          shownSize = mbToText(nextMb)
         } else {
           shownSize = toMb(rawSizeSource)
         }
@@ -416,50 +383,37 @@ function App(): JSX.Element {
           if (t.id !== id) return t
           if (t.status === 'canceled') return t
 
-          const isDualStreamVideo =
-            !t.isAudioOnly && t.kind !== 'hls' && t.subtitleOptions?.mode !== 'subtitle-only'
-
-          let nextPercent = tracker.lastMappedPct
-          if (tracker.isMerging) {
-            nextPercent = Math.max(tracker.lastMappedPct, 99)
-          } else if (tracker.isSubtitlePhase && t.subtitleOptions?.mode !== 'subtitle-only') {
-            nextPercent = tracker.lastMappedPct
-          } else {
-            const effectiveRaw = parsedRawPct !== null ? parsedRawPct : percent
-            if (typeof effectiveRaw === 'number' && !isNaN(effectiveRaw)) {
-              if (
-                isDualStreamVideo &&
-                tracker.streamIndex === 0 &&
-                tracker.lastRawPct >= 90 &&
-                effectiveRaw < tracker.lastRawPct - 20
-              ) {
-                tracker.streamIndex = 1
-              }
-              tracker.lastRawPct = effectiveRaw
-
-              const mapped = isDualStreamVideo
-                ? tracker.streamIndex === 0
-                  ? effectiveRaw * 0.85
-                  : 85 + effectiveRaw * 0.13
-                : Math.min(99.5, effectiveRaw)
-
-              nextPercent = Math.max(tracker.lastMappedPct, Math.min(99.5, mapped))
-            }
-          }
-          tracker.lastMappedPct = nextPercent
+          const nextPercent = computeMappedProgress({
+            tracker,
+            isHls: t.kind === 'hls',
+            isAudioOnly: Boolean(t.isAudioOnly),
+            isSubtitleOnly: t.subtitleOptions?.mode === 'subtitle-only',
+            parsedRawPct,
+            payloadPercent: percent
+          })
 
           const downloadedSize =
-            streamMb > 0 && parsedRawPct !== null
-              ? mbToText((streamMb * parsedRawPct) / 100)
-              : t.downloadedSize
+            payloadDownloadedSize && payloadDownloadedSize.trim()
+              ? payloadDownloadedSize
+              : streamMb > 0 && parsedRawPct !== null
+                ? mbToText((streamMb * parsedRawPct) / 100)
+                : t.downloadedSize
+
+          const hasPayloadSpeed =
+            (typeof payloadSpeedMb === 'number' && payloadSpeedMb > 0) || Boolean(payloadSpeed)
 
           return {
             ...t,
             percent: nextPercent,
             totalSize: shownSize || t.totalSize,
             downloadedSize,
-            speed: parsedSpeedText || t.speed,
-            speedMb: parsedSpeedMb !== null ? parsedSpeedMb : t.speedMb,
+            speed: hasPayloadSpeed ? payloadSpeed || t.speed : parsedSpeedText || t.speed,
+            speedMb:
+              typeof payloadSpeedMb === 'number' && payloadSpeedMb > 0
+                ? payloadSpeedMb
+                : parsedSpeedMb !== null
+                  ? parsedSpeedMb
+                  : t.speedMb,
             eta: parsedEta || t.eta,
             log: tracker.isMerging ? i18n.t('downloads.mergingLog') : sanitizeDisplayUnits(log),
             status: 'downloading'
@@ -599,7 +553,10 @@ function App(): JSX.Element {
               ...item,
               status: 'downloading',
               log: t('downloads.connecting'),
-              totalSize: t('downloads.calculating')
+              totalSize:
+                item.totalSize && item.totalSize !== t('downloads.waiting')
+                  ? item.totalSize
+                  : t('downloads.calculating')
             }
           : item
       )
@@ -613,7 +570,9 @@ function App(): JSX.Element {
         savePath: task.savePath,
         title: task.title,
         isAudioOnly: task.isAudioOnly,
-        expectedDurationSec: task.durationSec
+        expectedDurationSec: task.durationSec,
+        userAgent: task.userAgent,
+        cookie: task.cookie
       })
       return
     }
@@ -697,9 +656,15 @@ function App(): JSX.Element {
         ].slice(-100)
       )
     } catch (e: any) {
-      showToastMsg(t('downloads.parseFailedToast'), 'error')
+      const reason = cleanIpcError(e)
+      const toastText = reason
+        ? reason.length > 120
+          ? `${reason.slice(0, 117)}...`
+          : reason
+        : t('downloads.parseFailedToast')
+      showToastMsg(toastText, 'error')
       setGlobalLogs((prev) =>
-        [...prev, t('downloads.hlsSniffErrorLog', { err: e?.message || String(e) })].slice(-100)
+        [...prev, t('downloads.hlsSniffErrorLog', { err: reason || String(e) })].slice(-100)
       )
     }
   }
@@ -727,7 +692,9 @@ function App(): JSX.Element {
       kind: 'hls' as const,
       m3u8Url: v.url,
       referer,
-      durationSec: v.durationSec
+      durationSec: v.durationSec,
+      userAgent: hlsData.userAgent,
+      cookie: hlsData.cookie
     }))
 
     setTasks((prev) => [...prev, ...newTasks])
@@ -797,11 +764,12 @@ function App(): JSX.Element {
   const finishedTasks = tasks.filter(isFinishedTask)
   const activeTasks = tasks.filter((t) => t.status === 'downloading' || t.status === 'queued')
   const downloadingCount = tasks.filter((t) => t.status === 'downloading').length
+  const queuedCount = tasks.filter((t) => t.status === 'queued').length
   const errorCount = tasks.filter((t) => t.status === 'error').length
   const totalSpeedMb = tasks
     .filter((t) => t.status === 'downloading')
     .reduce((sum, t) => sum + (t.speedMb || 0), 0)
-  const firstActiveEta = tasks.find((t) => t.status === 'downloading' && t.eta)?.eta || '--:--:--'
+  const maxActiveEta = pickMaxActiveEta(tasks)
 
   const handleDeleteAllClick = () => {
     if (finishedTasks.length === 0) return
@@ -859,8 +827,13 @@ function App(): JSX.Element {
     }
 
     const removeIds = new Set(targets.map((t) => t.id))
+    setSelectedTaskIds((prev) => prev.filter((id) => !removeIds.has(id)))
     if (removeRecord) {
       setTasks((prev) => prev.filter((item) => !removeIds.has(item.id)))
+      if (batchMode && tasks.length <= removeIds.size) {
+        setBatchMode(false)
+        lastSelectedIdRef.current = null
+      }
     } else {
       setTasks((prev) =>
         prev.map((item) =>
@@ -886,6 +859,17 @@ function App(): JSX.Element {
   }
 
   const handleCancelTask = async (id: string) => {
+    const target = tasks.find((item) => item.id === id)
+    if (target?.status === 'queued') {
+      setTasks((prev) =>
+        prev.map((item) =>
+          item.id === id ? { ...item, status: 'canceled', log: t('downloads.taskCanceled') } : item
+        )
+      )
+      showToastMsg(t('downloads.taskCanceled'))
+      return
+    }
+
     try {
       let ok = await window.electron.cancelDownload(id)
       if (!ok) ok = await window.electron.cancelDownloadHls(id)
@@ -898,21 +882,39 @@ function App(): JSX.Element {
           item.id === id ? { ...item, status: 'canceled', log: t('downloads.taskCanceled') } : item
         )
       )
-      showToastMsg(t('downloads.taskCanceled'), 'error')
+      showToastMsg(t('downloads.taskCanceled'))
     } catch (e: any) {
       showToastMsg(t('downloads.cancelFailedErr', { err: String(e) }), 'error')
     }
   }
 
+  const isHlsLinkExpiredLog = (log?: string): boolean =>
+    /401|403|过期|expired|forbidden|rejected/i.test(String(log || ''))
+
+  const canResumeTask = (task: DownloadTask): boolean =>
+    task.status !== 'completed' && task.log !== t('downloads.fileDeletedKeepRecord')
+
+  const shouldResniffHls = (task: DownloadTask): boolean =>
+    task.kind === 'hls' && (!task.m3u8Url || isHlsLinkExpiredLog(task.log))
+
   const handleRedownload = async (task: DownloadTask) => {
     if (task.status === 'downloading' || task.status === 'queued') {
       return showToastMsg(t('downloads.taskRunning'), 'error')
     }
+    if (retryingTaskIds.includes(task.id)) {
+      return
+    }
 
+    const resuming = canResumeTask(task)
     const enqueue = (patch: {
       m3u8Url?: string
       referer?: string
       durationSec?: number
+      userAgent?: string
+      cookie?: string
+      percent?: number
+      downloadedSize?: string
+      totalSize?: string
       log: string
     }) => {
       const newTask: DownloadTask = {
@@ -920,8 +922,9 @@ function App(): JSX.Element {
         url: task.url,
         title: task.title,
         status: 'queued',
-        percent: 0,
-        totalSize: t('downloads.waiting'),
+        percent: patch.percent ?? 0,
+        totalSize: patch.totalSize ?? t('downloads.waiting'),
+        downloadedSize: patch.downloadedSize,
         formatId: task.formatId,
         isAudioOnly: task.isAudioOnly,
         savePath: task.savePath || savePath,
@@ -932,12 +935,37 @@ function App(): JSX.Element {
         kind: task.kind,
         m3u8Url: patch.m3u8Url,
         referer: patch.referer,
-        durationSec: patch.durationSec ?? task.durationSec
+        durationSec: patch.durationSec ?? task.durationSec,
+        userAgent: patch.userAgent ?? task.userAgent,
+        cookie: patch.cookie ?? task.cookie
       }
       setTasks((prev) => [...prev.filter((item) => item.id !== task.id), newTask])
+      setSelectedTaskIds((prev) => prev.filter((id) => id !== task.id))
+    }
+
+    if (task.kind === 'hls' && !shouldResniffHls(task)) {
+      enqueue({
+        m3u8Url: task.m3u8Url,
+        referer: task.referer || task.url,
+        durationSec: task.durationSec,
+        userAgent: task.userAgent,
+        cookie: task.cookie,
+        percent: resuming ? task.percent : 0,
+        downloadedSize: resuming ? task.downloadedSize : undefined,
+        totalSize: resuming ? task.totalSize : undefined,
+        log: resuming ? t('downloads.hlsResumeLog') : t('downloads.queuedLog')
+      })
+      showToastMsg(resuming ? t('downloads.hlsResumeToast') : t('downloads.resniffSuccess'))
+      return
     }
 
     if (task.kind === 'hls') {
+      setRetryingTaskIds((prev) => (prev.includes(task.id) ? prev : [...prev, task.id]))
+      setTasks((prev) =>
+        prev.map((item) =>
+          item.id === task.id ? { ...item, log: t('downloads.resniffingCardLog') } : item
+        )
+      )
       setGlobalLogs((prev) =>
         [...prev, t('downloads.resniffLog', { title: task.title })].slice(-100)
       )
@@ -949,20 +977,45 @@ function App(): JSX.Element {
           m3u8Url: match.url,
           referer: sniff.referer,
           durationSec: match.durationSec,
-          log: t('downloads.hlsResniffLog')
+          userAgent: sniff.userAgent,
+          cookie: sniff.cookie,
+          percent: resuming ? task.percent : 0,
+          downloadedSize: resuming ? task.downloadedSize : undefined,
+          totalSize: resuming ? task.totalSize : undefined,
+          log: resuming ? t('downloads.hlsResumeLog') : t('downloads.hlsResniffLog')
         })
-        showToastMsg(t('downloads.resniffSuccess'))
+        showToastMsg(resuming ? t('downloads.hlsResumeToast') : t('downloads.resniffSuccess'))
       } catch (e: any) {
-        showToastMsg(t('downloads.resniffFailed'), 'error')
-        setGlobalLogs((prev) =>
-          [...prev, t('downloads.resniffErrLog', { err: e?.message || String(e) })].slice(-100)
+        const reason = cleanIpcError(e)
+        const toastText = reason
+          ? reason.length > 120
+            ? `${reason.slice(0, 117)}...`
+            : reason
+          : t('downloads.resniffFailed')
+        setTasks((prev) =>
+          prev.map((item) =>
+            item.id === task.id
+              ? { ...item, log: t('downloads.errorPrefix', { error: toastText }) }
+              : item
+          )
         )
+        showToastMsg(toastText, 'error')
+        setGlobalLogs((prev) =>
+          [...prev, t('downloads.resniffErrLog', { err: reason || String(e) })].slice(-100)
+        )
+      } finally {
+        setRetryingTaskIds((prev) => prev.filter((id) => id !== task.id))
       }
       return
     }
 
-    enqueue({ log: t('downloads.queuedLog') })
-    showToastMsg(t('downloads.resniffSuccess'))
+    enqueue({
+      percent: resuming ? task.percent : 0,
+      downloadedSize: resuming ? task.downloadedSize : undefined,
+      totalSize: resuming ? task.totalSize : undefined,
+      log: resuming ? t('downloads.hlsResumeLog') : t('downloads.queuedLog')
+    })
+    showToastMsg(resuming ? t('downloads.hlsResumeToast') : t('downloads.resniffSuccess'))
   }
 
   const handleSelectFolder = async () => {
@@ -1164,6 +1217,166 @@ function App(): JSX.Element {
       return (statusOrder[a.status] || 9) - (statusOrder[b.status] || 9)
     })
 
+  const visibleTaskIdSet = new Set(visibleTasks.map((item) => item.id))
+  const effectiveSelectedIds = selectedTaskIds.filter((id) => visibleTaskIdSet.has(id))
+  const selectedIdSet = new Set(effectiveSelectedIds)
+  const selectedVisibleTasks = visibleTasks.filter((item) => selectedIdSet.has(item.id))
+  const visiblePausableTasks = visibleTasks.filter(
+    (item) => item.status === 'downloading' || item.status === 'queued'
+  )
+  const visibleResumableTasks = visibleTasks.filter(
+    (item) => item.status !== 'downloading' && item.status !== 'queued' && canResumeTask(item)
+  )
+  const selectedPausableTasks = selectedVisibleTasks.filter(
+    (item) => item.status === 'downloading' || item.status === 'queued'
+  )
+  const selectedResumableTasks = selectedVisibleTasks.filter(
+    (item) => item.status !== 'downloading' && item.status !== 'queued' && canResumeTask(item)
+  )
+  const allVisibleSelected =
+    visibleTasks.length > 0 && effectiveSelectedIds.length === visibleTasks.length
+
+  const exitBatchMode = () => {
+    setBatchMode(false)
+    setSelectedTaskIds([])
+    lastSelectedIdRef.current = null
+  }
+
+  useEffect(() => {
+    if (!batchMode) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isDeleteModalOpen) {
+        setBatchMode(false)
+        setSelectedTaskIds([])
+        lastSelectedIdRef.current = null
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [batchMode, isDeleteModalOpen])
+
+  const toggleTaskSelection = (taskId: string, shiftKey = false) => {
+    if (!batchMode) {
+      setBatchMode(true)
+    }
+    if (shiftKey && lastSelectedIdRef.current) {
+      const startIdx = visibleTasks.findIndex((item) => item.id === lastSelectedIdRef.current)
+      const endIdx = visibleTasks.findIndex((item) => item.id === taskId)
+      if (startIdx >= 0 && endIdx >= 0) {
+        const [lo, hi] = startIdx <= endIdx ? [startIdx, endIdx] : [endIdx, startIdx]
+        const rangeIds = visibleTasks.slice(lo, hi + 1).map((item) => item.id)
+        setSelectedTaskIds((prev) =>
+          Array.from(new Set([...prev.filter((id) => visibleTaskIdSet.has(id)), ...rangeIds]))
+        )
+        lastSelectedIdRef.current = taskId
+        return
+      }
+    }
+
+    setSelectedTaskIds((prev) => {
+      const scoped = prev.filter((id) => visibleTaskIdSet.has(id))
+      return scoped.includes(taskId)
+        ? scoped.filter((id) => id !== taskId)
+        : [...scoped, taskId]
+    })
+    lastSelectedIdRef.current = taskId
+  }
+
+  const handleToggleSelectAll = () => {
+    if (allVisibleSelected) {
+      setSelectedTaskIds([])
+      lastSelectedIdRef.current = null
+    } else {
+      setSelectedTaskIds(visibleTasks.map((item) => item.id))
+      lastSelectedIdRef.current = visibleTasks[visibleTasks.length - 1]?.id ?? null
+    }
+  }
+
+  const handleBatchPause = async (targets: DownloadTask[]) => {
+    const pausable = targets.filter(
+      (item) => item.status === 'downloading' || item.status === 'queued'
+    )
+    if (pausable.length === 0) return
+
+    const running = pausable.filter((item) => item.status === 'downloading')
+    if (running.length > 0) {
+      await Promise.allSettled(
+        running.map(async (item) => {
+          const ok = await window.electron.cancelDownload(item.id)
+          if (!ok) await window.electron.cancelDownloadHls(item.id)
+        })
+      )
+    }
+
+    const pausedIds = new Set(pausable.map((item) => item.id))
+    setTasks((prev) =>
+      prev.map((item) =>
+        pausedIds.has(item.id)
+          ? { ...item, status: 'canceled', log: t('downloads.taskCanceled') }
+          : item
+      )
+    )
+    showToastMsg(t('downloads.batchPausedToast', { count: pausable.length }))
+  }
+
+  const handleBatchResume = async (targets: DownloadTask[]) => {
+    const resumable = targets.filter(
+      (item) =>
+        item.status !== 'downloading' &&
+        item.status !== 'queued' &&
+        canResumeTask(item) &&
+        !retryingTaskIds.includes(item.id)
+    )
+    if (resumable.length === 0) return
+
+    const directTargets = resumable.filter(
+      (item) => item.kind !== 'hls' || !shouldResniffHls(item)
+    )
+    const resniffTargets = resumable.filter(
+      (item) => item.kind === 'hls' && shouldResniffHls(item)
+    )
+
+    if (directTargets.length > 0) {
+      const directIds = new Set(directTargets.map((item) => item.id))
+      const resumedTasks: DownloadTask[] = directTargets.map((item) => ({
+        id: crypto.randomUUID(),
+        url: item.url,
+        title: item.title,
+        status: 'queued',
+        percent: item.percent,
+        totalSize: item.totalSize || t('downloads.waiting'),
+        downloadedSize: item.downloadedSize,
+        formatId: item.formatId,
+        isAudioOnly: item.isAudioOnly,
+        savePath: item.savePath || savePath,
+        ext: item.ext,
+        log: t('downloads.hlsResumeLog'),
+        files: [],
+        subtitleOptions: item.subtitleOptions,
+        kind: item.kind,
+        m3u8Url: item.m3u8Url,
+        referer: item.referer || item.url,
+        durationSec: item.durationSec,
+        userAgent: item.userAgent,
+        cookie: item.cookie
+      }))
+      setTasks((prev) => [...prev.filter((item) => !directIds.has(item.id)), ...resumedTasks])
+      setSelectedTaskIds((prev) => prev.filter((id) => !directIds.has(id)))
+      showToastMsg(t('downloads.batchResumedToast', { count: directTargets.length }))
+    }
+
+    for (const item of resniffTargets) {
+      await handleRedownload(item)
+    }
+  }
+
+  const handleBatchDeleteSelected = () => {
+    if (selectedVisibleTasks.length === 0) return
+    setDeleteMode('bulk')
+    setDeleteTargets([...selectedVisibleTasks])
+    setIsDeleteModalOpen(true)
+  }
+
   const unlabeledSpeaker = t('interview.unlabeled')
   const speakerNames = Array.from(
     new Set(subtitleSegments.map((segment) => segment.speaker || unlabeledSpeaker))
@@ -1360,14 +1573,20 @@ function App(): JSX.Element {
                 <section className="telemetry-block">
                   <div className="telemetry-left">
                     <div className="telemetry-giant-num">
-                      <span className="accent-num">
-                        {String(downloadingCount).padStart(2, '0')}
-                      </span>
+                      <span className="accent-num">{downloadingCount}</span>
+                      <span className="telemetry-cap">/{maxConcurrent}</span>{' '}
                       {downloadingCount > 0 ? 'ACTIVE' : 'IDLE'}
                     </div>
                     <div className="telemetry-osc-row">
                       <span className="telemetry-rate">
-                        {downloadingCount > 0 ? formatSpeed(totalSpeedMb) : 'STANDBY'}
+                        {downloadingCount > 0 ? (
+                          <>
+                            <span className="telemetry-rate-label">TOTAL</span>{' '}
+                            {formatSpeed(totalSpeedMb)}
+                          </>
+                        ) : (
+                          'STANDBY'
+                        )}
                       </span>
                       <div className={`osc-box ${downloadingCount > 0 ? 'active' : ''}`}>
                         <svg className="osc-svg" viewBox="0 0 120 28" preserveAspectRatio="none">
@@ -1383,8 +1602,10 @@ function App(): JSX.Element {
                       </div>
                     </div>
                     <div className="telemetry-meta-row">
-                      <span>ETA // {firstActiveEta}</span>
-                      <span>QUEUE // {activeTasks.length} ITEMS</span>
+                      <span>
+                        {downloadingCount > 1 ? 'MAX ETA' : 'ETA'} // {maxActiveEta}
+                      </span>
+                      <span>QUEUED // {queuedCount}</span>
                     </div>
                   </div>
                   <div className="telemetry-matrix-decor dot-matrix" />
@@ -1472,39 +1693,146 @@ function App(): JSX.Element {
 
               {/* Right Task Operations Console */}
               <section className="dl-queue-col">
-                <div className="queue-toolbar">
-                  <div className="queue-filter-group">
-                    <button
-                      type="button"
-                      className={`queue-filter-btn ${downloadFilter === 'all' ? 'active' : ''}`}
-                      onClick={() => setDownloadFilter('all')}
-                    >
-                      ALL [{tasks.length}]
-                    </button>
-                    <button
-                      type="button"
-                      className={`queue-filter-btn ${downloadFilter === 'active' ? 'active' : ''}`}
-                      onClick={() => setDownloadFilter('active')}
-                    >
-                      ACTIVE [{activeTasks.length}]
-                    </button>
-                    <button
-                      type="button"
-                      className={`queue-filter-btn ${downloadFilter === 'completed' ? 'active' : ''}`}
-                      onClick={() => setDownloadFilter('completed')}
-                    >
-                      HISTORY [{finishedTasks.length}]
-                    </button>
-                  </div>
+                <div className={`queue-toolbar ${batchMode ? 'batch-active' : ''}`}>
+                  {!batchMode ? (
+                    <>
+                      <div className="queue-filter-group">
+                        <button
+                          type="button"
+                          className={`queue-filter-btn ${downloadFilter === 'all' ? 'active' : ''}`}
+                          onClick={() => setDownloadFilter('all')}
+                        >
+                          ALL [{tasks.length}]
+                        </button>
+                        <button
+                          type="button"
+                          className={`queue-filter-btn ${downloadFilter === 'active' ? 'active' : ''}`}
+                          onClick={() => setDownloadFilter('active')}
+                        >
+                          ACTIVE [{activeTasks.length}]
+                        </button>
+                        <button
+                          type="button"
+                          className={`queue-filter-btn ${downloadFilter === 'completed' ? 'active' : ''}`}
+                          onClick={() => setDownloadFilter('completed')}
+                        >
+                          HISTORY [{finishedTasks.length}]
+                        </button>
+                      </div>
 
-                  <button
-                    type="button"
-                    className="queue-clear-btn"
-                    onClick={handleDeleteAllClick}
-                    disabled={finishedTasks.length === 0}
-                  >
-                    <Trash2 size={11} /> CLEAR HISTORY
-                  </button>
+                      <div className="queue-toolbar-actions">
+                        {visiblePausableTasks.length > 0 && (
+                          <button
+                            type="button"
+                            className="queue-action-btn"
+                            onClick={() => void handleBatchPause(visiblePausableTasks)}
+                          >
+                            {t('downloads.batchPauseAll')}
+                          </button>
+                        )}
+                        {visibleResumableTasks.length > 0 && (
+                          <button
+                            type="button"
+                            className="queue-action-btn accent"
+                            onClick={() => void handleBatchResume(visibleResumableTasks)}
+                          >
+                            {t('downloads.batchResumeAll')}
+                          </button>
+                        )}
+                        {visibleTasks.length > 0 && (
+                          <button
+                            type="button"
+                            className="queue-action-btn"
+                            onClick={() => setBatchMode(true)}
+                          >
+                            <CheckSquare size={11} /> {t('downloads.batchModeBtn')}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="queue-clear-btn"
+                          onClick={handleDeleteAllClick}
+                          disabled={finishedTasks.length === 0}
+                        >
+                          <Trash2 size={11} /> CLEAR HISTORY
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="queue-batch-left">
+                        <button
+                          type="button"
+                          className={`queue-action-btn ${allVisibleSelected ? 'accent' : ''}`}
+                          onClick={handleToggleSelectAll}
+                          disabled={visibleTasks.length === 0}
+                        >
+                          <span
+                            className={`queue-select-indicator ${
+                              allVisibleSelected
+                                ? 'checked'
+                                : effectiveSelectedIds.length > 0
+                                  ? 'partial'
+                                  : ''
+                            }`}
+                          >
+                            {allVisibleSelected && <Check size={9} strokeWidth={3} />}
+                          </span>
+                          {t('downloads.batchSelectAll')} {effectiveSelectedIds.length}/
+                          {visibleTasks.length}
+                        </button>
+                        {effectiveSelectedIds.length > 0 && (
+                          <button
+                            type="button"
+                            className="queue-action-btn"
+                            onClick={() => {
+                              setSelectedTaskIds([])
+                              lastSelectedIdRef.current = null
+                            }}
+                          >
+                            {t('downloads.batchUnselectAll')}
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="queue-toolbar-actions">
+                        <button
+                          type="button"
+                          className="queue-action-btn"
+                          disabled={selectedPausableTasks.length === 0}
+                          onClick={() => void handleBatchPause(selectedPausableTasks)}
+                        >
+                          {t('downloads.batchPauseCount', { count: selectedPausableTasks.length })}
+                        </button>
+                        <button
+                          type="button"
+                          className="queue-action-btn accent"
+                          disabled={selectedResumableTasks.length === 0}
+                          onClick={() => void handleBatchResume(selectedResumableTasks)}
+                        >
+                          {t('downloads.batchResumeCount', {
+                            count: selectedResumableTasks.length
+                          })}
+                        </button>
+                        <button
+                          type="button"
+                          className="queue-action-btn danger"
+                          disabled={selectedVisibleTasks.length === 0}
+                          onClick={handleBatchDeleteSelected}
+                        >
+                          <Trash2 size={11} />{' '}
+                          {t('downloads.batchDeleteCount', { count: selectedVisibleTasks.length })}
+                        </button>
+                        <button
+                          type="button"
+                          className="queue-action-btn done"
+                          onClick={exitBatchMode}
+                        >
+                          {t('downloads.batchDone')}
+                        </button>
+                      </div>
+                    </>
+                  )}
                 </div>
 
                 {visibleTasks.length === 0 ? (
@@ -1535,19 +1863,48 @@ function App(): JSX.Element {
                   </div>
                 ) : (
                   <div className="m-task-list">
-                    {visibleTasks.map((task, idx) => (
-                      <div key={task.id} className={`m-task-shell status-${task.status}`}>
-                        <article className="m-task-card">
-                          <div className="m-task-index-col">
-                            <span className="m-task-num">
-                              [{String(idx + 1).padStart(2, '0')}]
-                            </span>
+                    {visibleTasks.map((task, idx) => {
+                      const isSelected = batchMode && selectedIdSet.has(task.id)
+                      return (
+                        <div
+                          key={task.id}
+                          className={`m-task-shell status-${task.status}${
+                            batchMode ? ' batch-mode' : ''
+                          }${isSelected ? ' is-selected' : ''}`}
+                        >
+                          <article
+                            className="m-task-card"
+                            onClick={(e) => {
+                              if (!batchMode) return
+                              if ((e.target as HTMLElement).closest('button')) return
+                              toggleTaskSelection(task.id, e.shiftKey)
+                            }}
+                          >
                             <div
-                              className={`m-task-hatch hatch-strip ${
-                                task.status === 'downloading' ? 'accent animated' : ''
-                              }`}
-                            />
-                          </div>
+                              className="m-task-index-col selectable"
+                              title={t('downloads.batchSlotTitle')}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                toggleTaskSelection(task.id, e.shiftKey)
+                              }}
+                            >
+                              {batchMode && (
+                                <span
+                                  className={`m-task-select-box${isSelected ? ' is-checked' : ''}`}
+                                  aria-hidden="true"
+                                >
+                                  {isSelected && <Check size={10} strokeWidth={3} />}
+                                </span>
+                              )}
+                              <span className="m-task-num">
+                                [{String(idx + 1).padStart(2, '0')}]
+                              </span>
+                              <div
+                                className={`m-task-hatch hatch-strip ${
+                                  task.status === 'downloading' ? 'accent animated' : ''
+                                }`}
+                              />
+                            </div>
 
                           <div className="m-task-main">
                             <div className="m-task-top">
@@ -1623,24 +1980,41 @@ function App(): JSX.Element {
                                     {t('downloads.actionFolder')}
                                   </button>
                                 )}
-                                {task.status !== 'downloading' && task.status !== 'queued' && (
-                                  <button
-                                    type="button"
-                                    className="tactical-text-btn"
-                                    onClick={() => handleRedownload(task)}
-                                    title={t('downloads.retryDownloadTitle')}
-                                  >
-                                    {t('downloads.actionRetry')}
-                                  </button>
-                                )}
+                                {task.status !== 'downloading' &&
+                                  task.status !== 'queued' &&
+                                  (() => {
+                                    const isRetrying = retryingTaskIds.includes(task.id)
+                                    const canResume = canResumeTask(task)
+                                    return (
+                                      <button
+                                        type="button"
+                                        className="tactical-text-btn"
+                                        disabled={isRetrying}
+                                        onClick={() => handleRedownload(task)}
+                                        title={
+                                          isRetrying
+                                            ? t('downloads.resniffingCardLog')
+                                            : canResume
+                                              ? t('downloads.resumeDownloadTitle')
+                                              : t('downloads.retryDownloadTitle')
+                                        }
+                                      >
+                                        {isRetrying
+                                          ? t('downloads.actionResniffing')
+                                          : canResume
+                                            ? t('downloads.actionResume')
+                                            : t('downloads.actionRetry')}
+                                      </button>
+                                    )
+                                  })()}
                                 {task.status === 'downloading' || task.status === 'queued' ? (
                                   <button
                                     type="button"
-                                    className="tactical-text-btn danger"
+                                    className="tactical-text-btn"
                                     onClick={() => handleCancelTask(task.id)}
                                     title={t('downloads.cancelTaskTitle')}
                                   >
-                                    [KILL]
+                                    {t('downloads.actionPause')}
                                   </button>
                                 ) : (
                                   <button
@@ -1655,9 +2029,10 @@ function App(): JSX.Element {
                               </div>
                             </div>
                           </div>
-                        </article>
-                      </div>
-                    ))}
+                          </article>
+                        </div>
+                      )
+                    })}
                   </div>
                 )}
 
@@ -2161,7 +2536,7 @@ function App(): JSX.Element {
               </span>
               <span className="t-sep">//</span>
               <span className="t-kv">
-                QUEUE: <strong>{activeTasks.length}</strong>
+                QUEUED: <strong>{queuedCount}</strong>
               </span>
               <span className="t-sep">//</span>
               <span className="t-kv">

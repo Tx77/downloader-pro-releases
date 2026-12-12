@@ -5,7 +5,12 @@ This repository is a cross-platform (Windows x64 + macOS Apple Silicon arm64) El
 ## Architecture & Key Files
 
 - `src/shared/app-meta.ts` — Centralized product metadata, repo identifiers, and shared network config types (update here when renaming)
+- `src/shared/download-progress.ts` — Pure download progress state machine, fragment-safe percentage mapping, and multi-task ETA helpers
 - `src/main/index.ts` — Window creation (Windows frameless / macOS `hiddenInset`), macOS native Edit/App menu, startup cleanup
+- `src/main/modules/hls-playlist.ts` — Pure TypeScript M3U8 parser (Master/Media), AES-128 IV derivation, and fallback classification (no Electron imports)
+- `src/main/modules/hls-downloader.ts` — 12-worker concurrent HLS downloader, AES-128-CBC decryption, `.hls-cache` resume, local `ffmpeg` merge, and cache cleanup
+- `src/main/modules/hls-sniffer-utils.ts` — Pure HLS sniffer HTML extraction, Electron fetch header splitting, and metric helpers
+- `src/main/modules/ytdlp-format-utils.ts` — `yt-dlp` format resolution ranking and filesize formatting helpers
 - `src/main/modules/network-config.ts` — User-configurable proxy (`direct` / `system` / `custom`), shared across yt-dlp, HLS sniffer, and updater
 - `src/main/modules/secure-fs.ts` — Atomic file write helper (`0o600` on POSIX)
 - `src/main/modules/process-utils.ts` — Cross-platform `spawnManaged` & `killProcessTree` (`taskkill` on Windows, process group `SIGTERM`/`SIGKILL` on POSIX)

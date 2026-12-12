@@ -1,4 +1,4 @@
-import { ipcMain, BrowserWindow, net, type WebContents } from 'electron'
+import { ipcMain, BrowserWindow, session, type WebContents } from 'electron'
 import { type ChildProcess } from 'child_process'
 import { join } from 'path'
 import * as fs from 'fs/promises'
@@ -6,6 +6,19 @@ import { getBinaryPath } from './utils'
 import { getElectronProxyConfig, resolveEffectiveProxyUrl } from './network-config'
 import { spawnManaged, killProcessTree } from './process-utils'
 import { L } from './main-i18n'
+import { downloadHlsConcurrent, type HlsFetchLike } from './hls-downloader'
+import {
+  FALLBACK_BROWSER_UA,
+  buildBrowserUserAgent,
+  buildFfmpegHeaders,
+  detectChallengePage,
+  extractConfigM3u8UrlsFromHtml,
+  extractM3u8UrlsFromHtml,
+  formatBytesPerSec,
+  parseFfmpegSizeBytes,
+  shouldShareCookieForStream,
+  splitElectronFetchHeaders
+} from './hls-sniffer-utils'
 
 /**
  * 通用 HLS 嗅探兜底
@@ -23,16 +36,17 @@ import { L } from './main-i18n'
  * download-error / download-canceled），因此渲染进程的任务机制无需改动。
  */
 
-const UA =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-
 /** 嗅探到第一个流之后，再收集候选的时间（过滤前置广告流） */
 const CANDIDATE_GRACE_MS = 2500
 const SNIFF_TIMEOUT_MS = 30000
+/** 主文档加载完成后若迟迟未发起 .m3u8 网络请求，尽快改走 DOM/HTML 配置兜底 */
+const DOM_FALLBACK_WAIT_MS = 4500
+/** 人机验证窗口展示后给用户的最长等待时间 */
+const CHALLENGE_TIMEOUT_MS = 90000
 
 /**
- * 主动触发播放。不少站点把 DPlayer 的 autoplay 关掉了，不点一下就不会去拉 m3u8。
- * 依次尝试：DPlayer 实例 → 播放按钮 → 原生 video.play()
+ * 主动触发播放。不少站点把播放器 autoplay 关掉了，不点一下就不会去拉 m3u8。
+ * 依次尝试：DPlayer 实例 → DPlayer/Plyr/Video.js 播放按钮 → 原生 video.play()
  */
 const KICK_PLAY_SCRIPT = `(() => {
   try {
@@ -40,7 +54,12 @@ const KICK_PLAY_SCRIPT = `(() => {
     if (el && el.dplayer && typeof el.dplayer.play === 'function') { el.dplayer.play(); return 'dplayer' }
   } catch (e) {}
   try {
-    const icon = document.querySelector('.dplayer-play-icon') || document.querySelector('.dplayer-video-wrap')
+    const icon =
+      document.querySelector('.dplayer-play-icon') ||
+      document.querySelector('.dplayer-video-wrap') ||
+      document.querySelector('.plyr__control--overlaid') ||
+      document.querySelector('button[data-plyr="play"]') ||
+      document.querySelector('.vjs-big-play-button')
     if (icon && typeof icon.click === 'function') { icon.click(); return 'click' }
   } catch (e) {}
   try {
@@ -53,7 +72,12 @@ const KICK_PLAY_SCRIPT = `(() => {
 let sniffInFlight = false
 let handlersRegistered = false
 
-const hlsDownloads = new Map<string, ChildProcess>()
+interface HlsActiveDownload {
+  abortController?: AbortController
+  ffmpegChild?: ChildProcess | null
+}
+
+const hlsDownloads = new Map<string, HlsActiveDownload>()
 const hlsCanceled = new Set<string>()
 
 /** 一个可下载的视频（同一内容的多个编码变体已合并） */
@@ -82,6 +106,8 @@ export interface HlsSniffResult {
   thumbnail: string
   videos: HlsVideo[]
   candidates: number
+  userAgent?: string
+  cookie?: string
 }
 
 interface ProbedStream {
@@ -104,6 +130,8 @@ interface HlsDownloadRequest {
   isAudioOnly?: boolean
   /** 嗅探时 playlist 里声明的总时长（秒），用于下载后校验是否被截断 */
   expectedDurationSec?: number
+  userAgent?: string
+  cookie?: string
 }
 
 /** 用 ffprobe 读实际时长（秒），失败返回 0 */
@@ -252,9 +280,10 @@ function formatDuration(sec: number) {
 async function probeStream(
   url: string,
   referer: string,
-  session: Electron.Session
+  session: Electron.Session,
+  userAgent: string
 ): Promise<ProbedStream | null> {
-  const text = await fetchText(url, referer, session, 7000)
+  const text = await fetchText(url, referer, session, 7000, userAgent)
   if (!text || !text.includes('#EXTM3U')) return null
 
   let durationSec = 0
@@ -270,7 +299,7 @@ async function probeStream(
     if (!variants.length) return null
     variants.sort((a, b) => b.bandwidth - a.bandwidth)
     const best = variants[0]
-    const variantText = await fetchText(best.url, referer, session, 7000)
+    const variantText = await fetchText(best.url, referer, session, 7000, userAgent)
     durationSec = variantText ? countPlaylistSeconds(variantText) : 0
     hasEndList = variantText ? variantText.includes('#EXT-X-ENDLIST') : false
     resolution = best.resolution
@@ -366,103 +395,155 @@ function buildVideos(
 }
 
 /**
- * 页面自己会同时给出 H.264 和 H.265 两个流（也可能有相关推荐/广告流）。
- * DPlayer 配置里 `"video":{"url":...}` 才是正片，用它的 pathname 做标记。
+ * 页面自己会同时给出 H.264 和 H.265 两个流（也可能有相关推荐/广告流、或懒加载未发起请求的流）。
+ * 优先提取播放器配置中的地址作为正片标记，同时收集 HTML 中出现的全部 .m3u8 作为候选兜底。
  */
 async function extractPageMeta(
   win: BrowserWindow
-): Promise<{ streams: string[]; thumbnail: string }> {
+): Promise<{ streams: string[]; configStreams: string[]; thumbnail: string }> {
   try {
+    if (win.isDestroyed()) return { streams: [], configStreams: [], thumbnail: '' }
     const html = (await Promise.race([
       win.webContents.executeJavaScript('document.documentElement.outerHTML', true),
       delay(4000).then(() => '')
     ])) as string
-    if (!html) return { streams: [], thumbnail: '' }
+    if (!html) return { streams: [], configStreams: [], thumbnail: '' }
 
-    const streams = new Set<string>()
-    for (const m of html.matchAll(/https?:\\?\/\\?\/[^"'\s<>]*?\.m3u8[^"'\s<>]*/g)) {
-      streams.add(m[0].replace(/\\\//g, '/'))
-    }
+    const streams = extractM3u8UrlsFromHtml(html)
+    const configStreams = extractConfigM3u8UrlsFromHtml(html)
 
     const thumbnail =
       (html.match(/<meta[^>]+property=["']og:image["'][^>]*content=["']([^"']+)["']/i) || [])[1] ||
       (html.match(/<meta[^>]+content=["']([^"']+)["'][^>]*property=["']og:image["']/i) || [])[1] ||
       ''
 
-    return { streams: [...streams], thumbnail }
+    return { streams, configStreams, thumbnail }
   } catch {
-    return { streams: [], thumbnail: '' }
+    return { streams: [], configStreams: [], thumbnail: '' }
+  }
+}
+
+async function inspectChallengeState(win: BrowserWindow): Promise<boolean> {
+  try {
+    if (win.isDestroyed()) return false
+    const snap = (await Promise.race([
+      win.webContents.executeJavaScript(
+        '({ title: document.title || "", url: location.href || "", htmlSnippet: (document.documentElement ? document.documentElement.innerHTML : "").slice(0, 6000) })',
+        true
+      ),
+      delay(1500).then(() => null)
+    ])) as { title?: string; url?: string; htmlSnippet?: string } | null
+    if (!snap) return false
+    return detectChallengePage(snap)
+  } catch {
+    return false
+  }
+}
+
+const sessionOriginHooks = new WeakMap<
+  Electron.Session,
+  Map<string, { origin?: string; count: number }>
+>()
+
+function getSessionOriginMap(targetSession: Electron.Session) {
+  let map = sessionOriginHooks.get(targetSession)
+  if (!map) {
+    map = new Map()
+    sessionOriginHooks.set(targetSession, map)
+    targetSession.webRequest.onBeforeSendHeaders((details, callback) => {
+      const entry = map?.get(details.url)
+      if (entry?.origin) {
+        callback({
+          requestHeaders: {
+            ...details.requestHeaders,
+            Origin: entry.origin
+          }
+        })
+        return
+      }
+      callback({ requestHeaders: details.requestHeaders })
+    })
+  }
+  return map
+}
+
+/**
+ * Wrap Electron's `session.fetch` so `Referer` uses Fetch's `referrer`/`referrerPolicy`
+ * and `Origin` is injected via `onBeforeSendHeaders`, avoiding Electron 39 `ERR_BLOCKED_BY_CLIENT`.
+ */
+function createElectronSessionFetch(targetSession: Electron.Session): HlsFetchLike {
+  const originMap = getSessionOriginMap(targetSession)
+  return async (url, init) => {
+    const { safeHeaders, referer, origin } = splitElectronFetchHeaders(init?.headers)
+    if (origin) {
+      const existing = originMap.get(url)
+      if (existing) {
+        existing.origin = origin
+        existing.count++
+      } else {
+        originMap.set(url, { origin, count: 1 })
+      }
+    }
+
+    try {
+      return await targetSession.fetch(url, {
+        headers: safeHeaders,
+        signal: init?.signal,
+        redirect: init?.redirect ?? 'follow',
+        bypassCustomProtocolHandlers: true,
+        ...(referer ? { referrer: referer, referrerPolicy: 'unsafe-url' as ReferrerPolicy } : {})
+      })
+    } finally {
+      if (origin) {
+        const entry = originMap.get(url)
+        if (entry) {
+          entry.count--
+          if (entry.count <= 0) {
+            originMap.delete(url)
+          }
+        }
+      }
+    }
   }
 }
 
 /**
- * 用 net.request（而不是全局 fetch）取文本：走 Chromium 网络栈，
- * 能沿用 sniff session 的代理设置和 Cookie，且 net.request 支持指定 session。
+ * 用 Chromium `session.fetch` 取文本，沿用 sniff session 代理与 Cookie。
  */
-function fetchText(
+async function fetchText(
   url: string,
   referer: string,
-  session: Electron.Session,
-  timeoutMs = 8000
+  targetSession: Electron.Session,
+  timeoutMs = 8000,
+  userAgent = FALLBACK_BROWSER_UA
 ): Promise<string | null> {
-  return new Promise((resolve) => {
-    let settled = false
-    const chunks: Buffer[] = []
-
-    const finish = (value: string | null) => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      resolve(value)
+  const fetchImpl = createElectronSessionFetch(targetSession)
+  const ac = new AbortController()
+  const timer = setTimeout(() => ac.abort(), timeoutMs)
+  try {
+    const headers: Record<string, string> = {
+      'User-Agent': userAgent,
+      Referer: referer,
+      Accept: '*/*'
     }
-
-    const req = net.request({
-      method: 'GET',
-      url,
-      session,
-      bypassCustomProtocolHandlers: true
-    })
-
-    const timer = setTimeout(() => {
-      try {
-        req.abort()
-      } catch {
-        /* ignore */
-      }
-      finish(null)
-    }, timeoutMs)
-
     try {
-      req.setHeader('User-Agent', UA)
-      req.setHeader('Referer', referer)
-      req.setHeader('Accept', '*/*')
+      headers.Origin = new URL(referer).origin
     } catch {
-      /* ignore */
+      /* ignore invalid referer */
     }
-
-    req.on('response', (res) => {
-      if (res.statusCode < 200 || res.statusCode >= 300) {
-        finish(null)
-        return
-      }
-      res.on('data', (chunk: Buffer) => {
-        chunks.push(chunk)
-        if (chunks.reduce((n, c) => n + c.length, 0) > 512 * 1024) {
-          try {
-            req.abort()
-          } catch {
-            /* ignore */
-          }
-          finish(Buffer.concat(chunks).toString('utf8').slice(0, 512 * 1024))
-        }
-      })
-      res.on('end', () => finish(Buffer.concat(chunks).toString('utf8')))
-      res.on('error', () => finish(null))
+    const res = await fetchImpl(url, {
+      headers,
+      signal: ac.signal,
+      redirect: 'follow'
     })
-
-    req.on('error', () => finish(null))
-    req.end()
-  })
+    if (!res.ok) return null
+    const text = await res.text()
+    return text.length > 512 * 1024 ? text.slice(0, 512 * 1024) : text
+  } catch {
+    return null
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 export async function sniffHls(
@@ -496,7 +577,8 @@ export async function sniffHls(
 
     const session = win.webContents.session
     sessionRef = session
-    session.setUserAgent(UA)
+    const effectiveUa = buildBrowserUserAgent(session.getUserAgent())
+    session.setUserAgent(effectiveUa)
 
     const proxyConfig = resolveSessionProxyConfig(options.proxy)
     await session.setProxy(proxyConfig).catch(() => undefined)
@@ -510,18 +592,20 @@ export async function sniffHls(
     const candidates: string[] = []
     let firstHitAt = 0
 
+    const pushCandidate = (candidateUrl: string) => {
+      if (!candidateUrl || candidates.includes(candidateUrl) || candidates.length >= 12) return false
+      candidates.push(candidateUrl)
+      if (!firstHitAt) firstHitAt = Date.now()
+      return true
+    }
+
     const onBeforeRequest = (
       details: Electron.OnBeforeRequestListenerDetails,
       callback: (response: Electron.CallbackResponse) => void
     ) => {
       try {
-        if (
-          isM3u8Url(details.url) &&
-          !candidates.includes(details.url) &&
-          candidates.length < 12
-        ) {
-          candidates.push(details.url)
-          if (!firstHitAt) firstHitAt = Date.now()
+        if (isM3u8Url(details.url)) {
+          pushCandidate(details.url)
         }
       } catch {
         /* ignore */
@@ -533,36 +617,118 @@ export async function sniffHls(
     listenerAttached = true
 
     const timeoutMs = options.timeoutMs ?? SNIFF_TIMEOUT_MS
-    const deadline = Date.now() + timeoutMs
+    let deadline = Date.now() + timeoutMs
 
-    // 页面加载失败要单独记录：否则统一报"没嗅到流"，会把网络/代理问题伪装成解析问题
+    // 页面加载失败要单独记录：仅关注主框架，避免第三方广告/统计 iframe 误伤；并用于提前结束无意义的等待
     let loadError = ''
-    win.webContents.on('did-fail-load', (_e, errorCode, errorDesc) => {
-      if (errorCode !== -3) loadError = `${errorDesc} (${errorCode})`
+    let mainFrameFailed = false
+    let mainFrameLoadedAt = 0
+    let userClosedWindow = false
+
+    win.on('closed', () => {
+      userClosedWindow = true
+    })
+    win.webContents.on('did-fail-load', (_e, errorCode, errorDesc, _validatedUrl, isMainFrame) => {
+      if (errorCode === -3 || !isMainFrame) return
+      loadError = `${errorDesc} (${errorCode})`
+      mainFrameFailed = true
+    })
+    win.webContents.on('did-finish-load', () => {
+      if (!mainFrameLoadedAt) mainFrameLoadedAt = Date.now()
     })
 
-    win.loadURL(pageUrl, { userAgent: UA }).catch((e: any) => {
-      if (!loadError) loadError = String(e?.message || e)
+    win.loadURL(pageUrl, { userAgent: effectiveUa }).catch((e: any) => {
+      if (!loadError) {
+        loadError = String(e?.message || e)
+        mainFrameFailed = true
+      }
     })
 
-    // 等到"有候选 + 静默收集窗口结束"，或超时。
-    // 有些站点 autoplay=false，初始化时不会主动拉流，所以没抓到就周期性"踢"一下播放。
+    // 等到"有候选 + 静默收集窗口结束"，或提前遇到主文档失败/人机验证/DOM 兜底命中。
     let lastKick = 0
+    let lastChallengeCheck = 0
+    let challengeActive = false
+    let challengeShown = false
+    let domFallbackTried = false
+    let prefetchedMeta: { streams: string[]; configStreams: string[]; thumbnail: string } | null = null
+
     while (Date.now() < deadline) {
       await delay(200)
+      if (userClosedWindow) break
       if (candidates.length && Date.now() - firstHitAt >= CANDIDATE_GRACE_MS) break
+      if (mainFrameFailed && !candidates.length && !challengeActive) break
 
-      if (!candidates.length && Date.now() - lastKick >= 1200) {
+      if (!candidates.length && Date.now() - lastChallengeCheck >= 600) {
+        lastChallengeCheck = Date.now()
+        const isChallenge = await inspectChallengeState(win)
+        if (isChallenge) {
+          challengeActive = true
+          if (!challengeShown && win && !win.isDestroyed()) {
+            challengeShown = true
+            deadline = Math.max(deadline, Date.now() + CHALLENGE_TIMEOUT_MS)
+            win.setTitle(
+              L('请完成站点安全验证，通过后将自动继续...', 'Complete site verification to continue...')
+            )
+            win.center()
+            win.show()
+            win.focus()
+          }
+          continue
+        }
+        if (challengeActive) {
+          challengeActive = false
+          mainFrameLoadedAt = Date.now()
+          deadline = Date.now() + timeoutMs
+          if (win && !win.isDestroyed()) {
+            win.hide()
+          }
+        }
+      }
+
+      if (
+        !challengeActive &&
+        !candidates.length &&
+        !domFallbackTried &&
+        mainFrameLoadedAt > 0 &&
+        Date.now() - mainFrameLoadedAt >= DOM_FALLBACK_WAIT_MS
+      ) {
+        domFallbackTried = true
+        prefetchedMeta = await extractPageMeta(win)
+        const seeded = prefetchedMeta.configStreams.length
+          ? prefetchedMeta.configStreams
+          : prefetchedMeta.streams
+        for (const u of seeded) pushCandidate(u)
+        if (candidates.length) break
+      }
+
+      if (!challengeActive && !candidates.length && Date.now() - lastKick >= 1200) {
         lastKick = Date.now()
         try {
-          await win.webContents.executeJavaScript(KICK_PLAY_SCRIPT, true)
+          if (win && !win.isDestroyed()) {
+            await Promise.race([
+              win.webContents.executeJavaScript(KICK_PLAY_SCRIPT, true),
+              delay(1500)
+            ])
+          }
         } catch {
           /* 页面还没就绪，下一轮再试 */
         }
       }
     }
 
+    if (userClosedWindow && !candidates.length) {
+      throw new Error(L('已取消站点安全验证', 'Site verification canceled by user'))
+    }
+
     if (!candidates.length) {
+      if (challengeActive) {
+        throw new Error(
+          L(
+            '站点安全验证超时，请重试并在弹出的验证窗口中完成验证',
+            'Site verification timed out; please retry and complete the challenge in the popup window'
+          )
+        )
+      }
       if (loadError) {
         throw new Error(
           L(
@@ -585,34 +751,47 @@ export async function sniffHls(
       )
     }
 
-    const finalPageUrl = win.webContents.getURL() || pageUrl
+    const finalPageUrl = (!win.isDestroyed() && win.webContents.getURL()) || pageUrl
 
     let title = ''
     try {
-      title = await Promise.race([
-        win.webContents.executeJavaScript('document.title'),
-        delay(3000).then(() => '')
-      ])
+      if (!win.isDestroyed()) {
+        title = await Promise.race([
+          win.webContents.executeJavaScript('document.title'),
+          delay(3000).then(() => '')
+        ])
+      }
     } catch {
       title = ''
     }
 
-    // 优先用页面自己的播放器配置（正片），并拿到 og:image 缩略图
-    const meta = await extractPageMeta(win)
-    const configPaths = new Set(meta.streams.map(pathOf).filter(Boolean))
+    // 优先用页面自己的播放器配置（正片），并合并懒加载未触发网络的页面流与 og:image 缩略图
+    const meta = prefetchedMeta ?? (await extractPageMeta(win))
+    const prioritizedConfig = meta.configStreams.length ? meta.configStreams : meta.streams
+    const configPaths = new Set(prioritizedConfig.map(pathOf).filter(Boolean))
+
+    const seenCandidatePaths = new Set(candidates.map(pathOf).filter(Boolean))
+    for (const u of prioritizedConfig) {
+      const p = pathOf(u)
+      if (p && seenCandidatePaths.has(p)) continue
+      if (pushCandidate(u) && p) seenCandidatePaths.add(p)
+    }
 
     // 逐个探测，拿到时长/分辨率/码率，才能给出可选择的列表。
     // 注意：单个探测失败不能拖垮整次嗅探（否则一个网络抖动就变成"没嗅到视频"）
     const probed = (
-      await Promise.all(
-        candidates.slice(0, 6).map(async (url) => {
-          try {
-            return await probeStream(url, finalPageUrl, session)
-          } catch {
-            return null
-          }
-        })
-      )
+      await Promise.race([
+        Promise.all(
+          candidates.slice(0, 10).map(async (url) => {
+            try {
+              return await probeStream(url, finalPageUrl, session, effectiveUa)
+            } catch {
+              return null
+            }
+          })
+        ),
+        delay(12000).then(() => [] as (ProbedStream | null)[])
+      ])
     ).filter((p): p is ProbedStream => Boolean(p))
 
     // 探测全失败（CDN 不通）时仍把原始候选还给用户，让他们自己试
@@ -636,13 +815,24 @@ export async function sniffHls(
       throw new Error(L('未能在页面中找到可下载的视频流', 'No downloadable video streams found on page'))
     }
 
+    let cookieHeader = ''
+    if (videos.some((v) => shouldShareCookieForStream(finalPageUrl, v.url))) {
+      const cookies = await Promise.race([
+        session.cookies.get({ url: finalPageUrl }).catch(() => []),
+        delay(3000).then(() => [])
+      ])
+      cookieHeader = cookies.map((c) => `${c.name}=${c.value}`).join('; ')
+    }
+
     return {
       pageTitle,
       pageUrl: finalPageUrl,
       referer: finalPageUrl,
       thumbnail: meta.thumbnail,
       videos,
-      candidates: candidates.length
+      candidates: candidates.length,
+      userAgent: effectiveUa,
+      cookie: cookieHeader || undefined
     }
   } finally {
     try {
@@ -680,23 +870,33 @@ function killTree(child: ChildProcess) {
   killProcessTree(child)
 }
 
-/** 用内置 ffmpeg 下载 HLS 流，事件契约与 download.ts 完全一致 */
-async function downloadHls(
+/** 用内置 ffmpeg 直接拉取 HLS 流（作为非常规流/直播/解析失败的自动回退路径） */
+async function downloadHlsViaFfmpeg(
   sender: WebContents,
-  req: HlsDownloadRequest
+  req: HlsDownloadRequest,
+  activeHandle: HlsActiveDownload
 ): Promise<void> {
   const ffmpegPath = getBinaryPath('ffmpeg')
   const outExt = req.isAudioOnly ? 'mp3' : 'mp4'
   const outPath = join(req.savePath, `${sanitizeFileName(req.title)}.${outExt}`)
+
+  const effectiveUa = req.userAgent || FALLBACK_BROWSER_UA
+  const scopedCookie =
+    req.cookie && shouldShareCookieForStream(req.referer, req.m3u8Url) ? req.cookie : undefined
+  const headerStr = buildFfmpegHeaders({
+    referer: req.referer,
+    userAgent: effectiveUa,
+    cookie: scopedCookie
+  })
 
   const args = [
     '-hide_banner',
     '-nostdin',
     '-y',
     '-headers',
-    `Referer: ${req.referer}\r\nUser-Agent: ${UA}\r\n`,
+    headerStr,
     '-user_agent',
-    UA,
+    effectiveUa,
     '-i',
     req.m3u8Url
   ]
@@ -717,6 +917,13 @@ async function downloadHls(
   }
 
   const proxyUrl = await resolveEffectiveProxyUrl(req.m3u8Url)
+  if (hlsCanceled.has(req.id) || activeHandle.abortController?.signal.aborted) {
+    hlsDownloads.delete(req.id)
+    hlsCanceled.delete(req.id)
+    send('download-canceled', { id: req.id, removed: 0 })
+    return
+  }
+
   const spawnEnv = proxyUrl
     ? {
         ...process.env,
@@ -728,12 +935,21 @@ async function downloadHls(
     : process.env
 
   const child = spawnManaged(ffmpegPath, args, { windowsHide: true, env: spawnEnv })
-  hlsDownloads.set(req.id, child)
+  activeHandle.ffmpegChild = child
+  hlsDownloads.set(req.id, activeHandle)
 
+  const startedAt = Date.now()
   let stderrTail = ''
   let durationSec = 0
   let lastPercent = 0
   let lastTotalSize = L('计算中...', 'Calculating...')
+  let estimatedTotalBytes = 0
+  let lastBytes = 0
+  let lastSampleAt = startedAt
+  let smoothedBps = 0
+  let lastDownloadedSize = '0.0 MB'
+  let lastSpeedText = ''
+  let lastSpeedMb = 0
 
   const onChunk = (buf: Buffer) => {
     const text = buf.toString('utf8')
@@ -754,16 +970,48 @@ async function downloadHls(
         percent = Math.min(99, Math.max(0, Math.round((cur / durationSec) * 100)))
       }
 
+      const sizeBytes = parseFfmpegSizeBytes(line)
+      if (sizeBytes !== null) {
+        lastDownloadedSize = sizeBytes > 0 ? formatSize(sizeBytes) : '0.0 MB'
+        const now = Date.now()
+        const dtMs = now - lastSampleAt
+        if (sizeBytes > lastBytes && dtMs >= 200) {
+          const instBps = ((sizeBytes - lastBytes) * 1000) / dtMs
+          smoothedBps = smoothedBps > 0 ? smoothedBps * 0.6 + instBps * 0.4 : instBps
+          lastBytes = sizeBytes
+          lastSampleAt = now
+          const formatted = formatBytesPerSec(smoothedBps)
+          lastSpeedText = formatted.text
+          lastSpeedMb = formatted.mbPerSec
+        } else if (lastBytes === 0 && sizeBytes > 0) {
+          const elapsedMs = Math.max(250, now - startedAt)
+          smoothedBps = (sizeBytes * 1000) / elapsedMs
+          lastBytes = sizeBytes
+          lastSampleAt = now
+          const formatted = formatBytesPerSec(smoothedBps)
+          lastSpeedText = formatted.text
+          lastSpeedMb = formatted.mbPerSec
+        }
+      }
+
       const bitrateMatch = line.match(/bitrate=\s*([\d.]+)\s*kbits\/s/i)
       if (durationSec > 0 && bitrateMatch) {
-        const bytes = (parseFloat(bitrateMatch[1]) * 1000 * durationSec) / 8
-        lastTotalSize = formatSize(bytes)
+        estimatedTotalBytes = (parseFloat(bitrateMatch[1]) * 1000 * durationSec) / 8
+        lastTotalSize = formatSize(
+          sizeBytes !== null ? Math.max(estimatedTotalBytes, sizeBytes) : estimatedTotalBytes
+        )
       }
       const lsize = line.match(/Lsize=\s*([\d.]+)\s*(KiB|MiB|GiB)/i)
       if (lsize) {
         const unit = lsize[2].toLowerCase()
         const factor = unit === 'gib' ? 1024 ** 3 : unit === 'mib' ? 1024 ** 2 : 1024
-        lastTotalSize = formatSize(parseFloat(lsize[1]) * factor)
+        estimatedTotalBytes = parseFloat(lsize[1]) * factor
+        lastTotalSize = formatSize(
+          sizeBytes !== null ? Math.max(estimatedTotalBytes, sizeBytes) : estimatedTotalBytes
+        )
+      }
+      if (!bitrateMatch && !lsize && sizeBytes !== null && sizeBytes > estimatedTotalBytes) {
+        lastTotalSize = formatSize(sizeBytes)
       }
 
       if (percent !== lastPercent) lastPercent = percent
@@ -771,7 +1019,10 @@ async function downloadHls(
         id: req.id,
         log: line.trim(),
         percent,
-        totalSize: lastTotalSize
+        totalSize: lastTotalSize,
+        downloadedSize: lastDownloadedSize,
+        speed: lastSpeedText || undefined,
+        speedMb: lastSpeedMb
       })
     }
   }
@@ -839,6 +1090,86 @@ async function downloadHls(
   })
 }
 
+/** 优先使用多线程并发拉片与分片断点续传，不支持的流自动回退到原 ffmpeg 直拉 */
+async function downloadHls(
+  sender: WebContents,
+  req: HlsDownloadRequest
+): Promise<void> {
+  const abortController = new AbortController()
+  const activeHandle: HlsActiveDownload = { abortController, ffmpegChild: null }
+  hlsDownloads.set(req.id, activeHandle)
+
+  const send = (channel: string, payload: unknown) => {
+    try {
+      if (!sender.isDestroyed()) sender.send(channel, payload)
+    } catch {
+      /* ignore */
+    }
+  }
+
+  try {
+    const dlSession = session.fromPartition('persist:hls-sniff')
+    await dlSession.setProxy(getElectronProxyConfig())
+
+    if (hlsCanceled.has(req.id) || abortController.signal.aborted) {
+      hlsDownloads.delete(req.id)
+      hlsCanceled.delete(req.id)
+      send('download-canceled', { id: req.id, removed: 0 })
+      return
+    }
+
+    const result = await downloadHlsConcurrent(
+      req,
+      {
+        onProgress: (payload) => send('download-progress', payload),
+        onFile: (payload) => send('download-file', payload),
+        onComplete: (payload) => send('download-complete', payload),
+        onError: (payload) => send('download-error', payload),
+        onCanceled: (payload) => send('download-canceled', payload),
+        onMergeProcess: (child) => {
+          activeHandle.ffmpegChild = child
+        }
+      },
+      {
+        fetchImpl: createElectronSessionFetch(dlSession),
+        ffmpegPath: getBinaryPath('ffmpeg'),
+        probeDuration,
+        localize: L,
+        signal: abortController.signal
+      }
+    )
+
+    if (result.status === 'fallback') {
+      if (hlsCanceled.has(req.id) || abortController.signal.aborted) {
+        hlsDownloads.delete(req.id)
+        hlsCanceled.delete(req.id)
+        send('download-canceled', { id: req.id, removed: 0 })
+        return
+      }
+      console.warn(
+        `[hls-downloader] fallback to ffmpeg (${result.reason}${result.detail ? `: ${result.detail}` : ''})`
+      )
+      await downloadHlsViaFfmpeg(sender, req, activeHandle)
+      return
+    }
+
+    hlsDownloads.delete(req.id)
+    hlsCanceled.delete(req.id)
+  } catch (err) {
+    if (hlsCanceled.has(req.id) || abortController.signal.aborted) {
+      hlsDownloads.delete(req.id)
+      hlsCanceled.delete(req.id)
+      send('download-canceled', { id: req.id, removed: 0 })
+      return
+    }
+    console.warn(
+      '[hls-downloader] unexpected error, fallback to ffmpeg:',
+      err instanceof Error ? err.message : String(err)
+    )
+    await downloadHlsViaFfmpeg(sender, req, activeHandle)
+  }
+}
+
 export function setupHlsHandlers(mainWindow: BrowserWindow) {
   if (handlersRegistered) return
   handlersRegistered = true
@@ -855,10 +1186,13 @@ export function setupHlsHandlers(mainWindow: BrowserWindow) {
   })
 
   ipcMain.handle('cancel-download-hls', (_event, id: string) => {
-    const child = hlsDownloads.get(id)
-    if (!child) return false
+    const active = hlsDownloads.get(id)
+    if (!active) return false
     hlsCanceled.add(id)
-    killTree(child)
+    active.abortController?.abort()
+    if (active.ffmpegChild) {
+      killTree(active.ffmpegChild)
+    }
     return true
   })
 }

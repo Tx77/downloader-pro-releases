@@ -8,7 +8,7 @@
 
 ## 核心特性
 
-- **多站点视频、音频与字幕下载**：基于 `yt-dlp` 与内置 HLS 嗅探器，支持配置全局网络代理（直连 `Direct` / 系统代理 `System` / 自定义代理 `Custom`），并同步应用于下载、组件拉取与应用自更新。
+- **多站点视频、音频与字幕下载**：基于 `yt-dlp` 与内置 HLS 嗅探器，支持 12 线程并发拉片、内存 AES-128 解密、`.hls-cache` 分片级断点续传、跨引擎统一的暂停/继续交互与战术批量操作，默认跟随系统代理（`System` / `Direct` / `Custom`）并同步应用于下载、组件拉取与应用自更新。
 - **本地 Whisper 语音转录**：基于 `whisper.cpp` 提供 6 档预设模型（`tiny`、`base`、`small`、`medium`、`large-v3-turbo`、`large-v3`）。
   - **Windows x64**：内置通用 CPU 引擎保底可用，并支持在应用内按需下载 Vulkan GPU 引擎，初始化或运行失败时自动回退至 CPU。
   - **macOS Apple Silicon (`arm64`)**：原生使用内置 Metal GPU 加速。

@@ -61,7 +61,7 @@ function formatEta(sec: number | null): string {
 export function RuntimeCenter({
   focusSection,
   onFocusHandled,
-  networkMode = 'direct',
+  networkMode = 'system',
   showToastMsg,
   onModelsUpdated
 }: Props): JSX.Element {

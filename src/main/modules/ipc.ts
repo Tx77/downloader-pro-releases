@@ -14,6 +14,8 @@ import {
 import { getNetworkConfig, saveNetworkConfig } from './network-config'
 import { spawnManaged } from './process-utils'
 import { L } from './main-i18n'
+import { cleanupHlsCacheEntries } from './hls-downloader'
+import { compareYtdlpFormats, formatYtdlpSizeLabel } from './ytdlp-format-utils'
 
 const store = new Store()
 
@@ -330,6 +332,14 @@ export function setupIpcHandlers(mainWindow: BrowserWindow) {
           }
         }
 
+        const downloadRoot =
+          String(store.get('downloadPath', '') || '').trim() || app.getPath('downloads')
+        await cleanupHlsCacheEntries({
+          searchDirs: [filePath, downloadRoot],
+          targetPaths: candidates,
+          titles: [title, t1, t2, t3]
+        })
+
         return true
       } catch (e) {
         console.error('[delete-local-file] failed:', e)
@@ -361,10 +371,14 @@ export function setupIpcHandlers(mainWindow: BrowserWindow) {
       /\.part-frag\d+$/i.test(target)
 
     let ok = true
+    const searchDirs = new Set<string>([resolvedRoot])
+    const cleanedTargets: string[] = []
     for (const raw of paths) {
       const cleaned = norm(raw)
       if (!cleaned) continue
       const target = resolvePath(cleaned)
+      searchDirs.add(dirname(target))
+      cleanedTargets.push(target)
       const st = await fs.lstat(target).catch(() => null)
       if (!st) continue
       if (!st.isFile() || (!isUnderDownloadRoot(target) && !isAllowedMediaFile(target))) {
@@ -373,6 +387,13 @@ export function setupIpcHandlers(mainWindow: BrowserWindow) {
       }
       const removed = await unlinkWithRetry(target, 4, 250)
       if (!removed) ok = false
+    }
+
+    if (cleanedTargets.length > 0) {
+      await cleanupHlsCacheEntries({
+        searchDirs: Array.from(searchDirs),
+        targetPaths: cleanedTargets
+      })
     }
     return ok
   })
@@ -389,6 +410,10 @@ export function setupIpcHandlers(mainWindow: BrowserWindow) {
         '-J',
         '--no-playlist',
         '--rm-cache-dir',
+        '--socket-timeout',
+        '12',
+        '--retries',
+        '1',
         '--user-agent',
         'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
         ...getJsRuntimeArgs(),
@@ -418,18 +443,12 @@ export function setupIpcHandlers(mainWindow: BrowserWindow) {
 
             const formats = json.formats
               .filter((f: any) => f.ext !== 'mhtml')
+              .sort((a: any, b: any) => compareYtdlpFormats(a, b))
               .map((f: any) => {
-                // HLS(m3u8) 分段流没有 Content-Length，yt-dlp 拿不到 filesize；
-                // 但 tbr(总码率) 是有的，可以用 码率 × 时长 估算一个近似值。
-                let sizeBytes = f.filesize || f.filesize_approx
-                let estimated = false
-                if (!sizeBytes && f.tbr && durationSec > 0) {
-                  sizeBytes = (f.tbr * 1000 * durationSec) / 8
-                  estimated = true
-                }
-                const sizeStr = sizeBytes
-                  ? (estimated ? '~' : '') + formatBytes(sizeBytes)
-                  : L('未知', 'Unknown')
+                const sizeStr = formatYtdlpSizeLabel(f, durationSec, formatBytes, {
+                  unknown: L('未知', 'Unknown'),
+                  unknownHls: L('未知（分段流）', 'Unknown (HLS)')
+                })
                 const resolutionStr = getQualityString(f)
 
                 return {
@@ -444,7 +463,6 @@ export function setupIpcHandlers(mainWindow: BrowserWindow) {
                   tbr: f.tbr || 0
                 }
               })
-              .sort((a: any, b: any) => b.tbr - a.tbr)
 
             resolve({
               title: json.title,

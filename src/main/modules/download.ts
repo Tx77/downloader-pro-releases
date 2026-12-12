@@ -41,28 +41,6 @@ function addTaskFile(id: string, p: string) {
   return existed ? null : real
 }
 
-async function safeUnlink(p: string) {
-  try {
-    await fs.unlink(p)
-    return true
-  } catch {
-    return false
-  }
-}
-
-async function cleanupTaskTempFiles(id: string) {
-  const set = taskFiles.get(id)
-  if (!set) return 0
-  let removed = 0
-  for (const p of set) {
-    const lower = p.toLowerCase()
-    if (lower.endsWith('.part') || lower.endsWith('.ytdl') || lower.endsWith('.temp')) {
-      if (await safeUnlink(p)) removed++
-    }
-  }
-  return removed
-}
-
 function isSubtitleFile(p: string) {
   return /\.(srt|vtt)$/i.test(p)
 }
@@ -285,9 +263,9 @@ export function setupDownloadHandlers(mainWindow: BrowserWindow) {
 
       if (canceledIds.has(id)) {
         canceledIds.delete(id)
-        const removed = await cleanupTaskTempFiles(id)
+        taskFiles.delete(id)
         taskStartedAt.delete(id)
-        mainWindow.webContents.send('download-canceled', { id, removed })
+        mainWindow.webContents.send('download-canceled', { id, removed: 0 })
         return
       }
 

@@ -254,6 +254,8 @@ declare global {
         referer: string
         thumbnail: string
         candidates: number
+        userAgent?: string
+        cookie?: string
         videos: Array<{
           id: string
           title: string
@@ -277,6 +279,8 @@ declare global {
         title: string
         isAudioOnly?: boolean
         expectedDurationSec?: number
+        userAgent?: string
+        cookie?: string
       }) => void
       cancelDownloadHls: (id: string) => Promise<boolean>
 
@@ -294,7 +298,15 @@ declare global {
       cancelDownload: (id: string) => Promise<boolean>
 
       onProgress: (
-        callback: (data: { id: string; log: string; percent: number; totalSize: string }) => void
+        callback: (data: {
+          id: string
+          log: string
+          percent: number
+          totalSize: string
+          downloadedSize?: string
+          speed?: string
+          speedMb?: number
+        }) => void
       ) => void
       onComplete: (callback: (data: { id: string; code: number; error?: string }) => void) => void
       onError: (callback: (data: { id: string; error: string }) => void) => void

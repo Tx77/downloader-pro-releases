@@ -174,7 +174,7 @@ jobs:
         run: node scripts/setup-dev-bins.mjs --platform ${{ matrix.bin_platform }} --verify-only --strict-lgpl
 
       - name: Run unit tests
-        run: node --test tests/runtime-phase-b.test.mjs tests/i18n-phase-c.test.mjs tests/updater-phase-d.test.mjs
+        run: node --test tests/runtime-phase-b.test.mjs tests/i18n-phase-c.test.mjs tests/updater-phase-d.test.mjs tests/hls-sniffer.test.mjs tests/hls-downloader.test.mjs tests/download-progress.test.mjs
 
       - name: Typecheck & build Electron app
         run: pnpm run build

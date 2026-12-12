@@ -4,6 +4,30 @@ All notable changes to **Downloader Pro** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-12
+
+### Added
+- **Multi-Threaded HLS Concurrent Downloader & Segment-Level Resume**:
+  - Added pure M3U8 parser (`src/main/modules/hls-playlist.ts`) supporting Master Playlist highest-bitrate selection, `#EXT-X-MAP`, `#EXT-X-KEY` AES-128 key rotation & sequence IV derivation, plus automatic fallback classification for live streams, `SAMPLE-AES`, and `#EXT-X-BYTERANGE`.
+  - Added 12-worker concurrent HLS engine (`src/main/modules/hls-downloader.ts`) with shared `Promise` key caching, in-memory AES-128-CBC decryption, `429`/`503` adaptive rate limiting, `401`/`403` cache-preserving expiry guidance, `.hls-cache/<cacheKey>/` cross-signature segment resume, local `ffmpeg` lossless remuxing, and automatic cache cleanup on task deletion (`ipc.ts`).
+- **Tactical Batch Queue Operations & Slot Selection**:
+  - Added dual-mode queue toolbar (`PAUSE ALL` / `RESUME ALL` / `BATCH` toggle in normal view; `SELECT ALL`, `CLEAR`, `PAUSE (N)`, `RESUME (N)`, `DELETE (N)`, and `DONE` in batch mode).
+  - Integrated sharp geometric selection toggles into the `[01]` card index rail with quick-click entry, `Shift+Click` range selection, `Esc` exit, and batch delete safety (pausing active tasks before removing files/caches).
+- **Shared Progress State Machine, Format Utilities & Tests**:
+  - Added `src/shared/download-progress.ts`, `src/main/modules/ytdlp-format-utils.ts`, and automated test suites `tests/hls-sniffer.test.mjs`, `tests/hls-downloader.test.mjs`, and `tests/download-progress.test.mjs`.
+
+### Changed
+- **Unified Pause / Resume / Retry Interaction**:
+  - Both `yt-dlp` and HLS tasks now use unified `[Pause]` and `[Resume]` actions (`yt-dlp` pause preserves `.part` resume files; deleting cleans all temp files and `.hls-cache`).
+- **Global Telemetry Panel & Format Ordering**:
+  - Unified left telemetry readout (`active/max ACTIVE`, `TOTAL` throughput, longest `MAX ETA`, and waiting `QUEUED` count).
+  - Prioritized direct HTTPS streams with exact `filesize` ahead of `m3u8_native` fragmented streams at the same resolution and labeled unmeasured `m3u8_native` streams as `Unknown (HLS)` instead of peak-bitrate estimates.
+  - Switched default network proxy mode to `system`.
+
+### Fixed
+- Fixed Electron 39 `session.fetch` `ERR_BLOCKED_BY_CLIENT` / `ERR_FAILED` rejections on `Referer` / `Origin` headers via `splitElectronFetchHeaders()` + `referrer` / `onBeforeSendHeaders`, and added timeout guards to `sniffHls()` play-kick, stream probing, and cookie lookup.
+- Fixed `yt-dlp` fragmented stream (`(frag X/Y)`) transient `100%` jumping progress to `85%`, subtitle `100%` leaking into video progress, and early `of ~ ...` estimate peaks locking reported total size.
+
 ## [1.0.0] - 2026-12-08
 
 ### Added

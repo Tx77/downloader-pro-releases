@@ -9,7 +9,7 @@ const VALID_MODES: NetworkProxyMode[] = ['direct', 'system', 'custom']
 const ALLOWED_PROXY_PROTOCOLS = new Set(['http:', 'https:', 'socks4:', 'socks5:', 'socks5h:'])
 
 const DEFAULT_CONFIG: NetworkConfig = {
-  mode: 'direct',
+  mode: 'system',
   customUrl: ''
 }
 
@@ -73,7 +73,7 @@ function loadNetworkConfig(): NetworkConfig {
     const parsed = JSON.parse(raw) as Partial<NetworkConfig>
     const mode = VALID_MODES.includes(parsed.mode as NetworkProxyMode)
       ? (parsed.mode as NetworkProxyMode)
-      : 'direct'
+      : 'system'
     const customUrl = typeof parsed.customUrl === 'string' ? parsed.customUrl.trim() : ''
     cachedConfig = { mode, customUrl }
     return { ...cachedConfig }

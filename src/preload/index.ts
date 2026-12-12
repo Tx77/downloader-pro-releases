@@ -53,6 +53,8 @@ const api = {
     title: string
     isAudioOnly?: boolean
     expectedDurationSec?: number
+    userAgent?: string
+    cookie?: string
   }) => ipcRenderer.send('start-download-hls', args),
   cancelDownloadHls: (id: string) => ipcRenderer.invoke('cancel-download-hls', id),
 
