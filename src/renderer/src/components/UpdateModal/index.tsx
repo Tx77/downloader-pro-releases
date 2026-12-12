@@ -150,9 +150,14 @@ export function UpdateModal({
       })
     : status.fallbackReason
 
+  const reusedBytes =
+    hasDeltaSavings && status.deltaBytes != null && status.fullBytes != null
+      ? Math.max(0, status.fullBytes - status.deltaBytes)
+      : 0
+
   const deltaBarPercent =
-    hasDeltaSavings && status.deltaBytes && status.fullBytes
-      ? Math.max(4, Math.min(100, Math.round((status.deltaBytes / status.fullBytes) * 100)))
+    hasDeltaSavings && status.deltaBytes != null && status.fullBytes
+      ? Math.max(4, Math.min(96, Math.round((status.deltaBytes / status.fullBytes) * 100)))
       : 100
 
   return (
@@ -226,15 +231,41 @@ export function UpdateModal({
               <>
                 <div className="update-size-head">
                   <span>
-                    {t('updateModal.deltaPlanSummary', {
-                      delta: formatBytes(status.deltaBytes),
-                      full: formatBytes(status.fullBytes),
-                      percent: status.savedPercent
-                    })}
+                    {t(
+                      isDownloaded
+                        ? 'updateModal.deltaDownloadedSummary'
+                        : 'updateModal.deltaPlanSummary',
+                      {
+                        delta: formatBytes(status.deltaBytes),
+                        full: formatBytes(status.fullBytes),
+                        percent: status.savedPercent
+                      }
+                    )}
                   </span>
                 </div>
                 <div className="update-ratio-track" aria-hidden="true">
                   <div className="update-ratio-delta" style={{ width: `${deltaBarPercent}%` }} />
+                  <div className="update-ratio-reused" />
+                </div>
+                <div className="update-ratio-legend mono">
+                  <span className="update-ratio-legend-item">
+                    <span className="update-ratio-swatch delta" aria-hidden="true" />
+                    {t(
+                      isDownloaded
+                        ? 'updateModal.deltaLegendDownloaded'
+                        : 'updateModal.deltaLegendDownload',
+                      {
+                        size: formatBytes(status.deltaBytes)
+                      }
+                    )}
+                  </span>
+                  <span className="update-ratio-legend-item">
+                    <span className="update-ratio-swatch reused" aria-hidden="true" />
+                    {t('updateModal.deltaLegendReused', {
+                      size: formatBytes(reusedBytes),
+                      percent: status.savedPercent
+                    })}
+                  </span>
                 </div>
                 {status.cachedBaseVersion && (
                   <div className="update-size-meta">

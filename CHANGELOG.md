@@ -4,6 +4,12 @@ All notable changes to **Downloader Pro** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.1] - 2026-12-12
+
+### Fixed
+- **Incremental Update Ratio Bar & Completed Copy (`UpdateModal`)**:
+  - Replaced the partially-filled delta savings bar with a 100%-filled two-segment composition bar (solid downloaded delta + hatched locally reused cache) with a legend, and updated downloaded-state copy so completed incremental updates no longer look like stalled downloads.
+
 ## [1.1.0] - 2026-12-12
 
 ### Added

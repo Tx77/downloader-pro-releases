@@ -144,7 +144,67 @@
   color: var(--text-sub);
 }
 
-.update-ratio-track,
+.update-ratio-track {
+  display: flex;
+  height: 6px;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.update-ratio-delta {
+  height: 100%;
+  flex-shrink: 0;
+  background: var(--primary);
+  transition: width 0.2s ease;
+}
+
+.update-ratio-reused {
+  flex: 1;
+  height: 100%;
+  border-left: 1px solid rgba(12, 16, 14, 0.85);
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(203, 255, 77, 0.28) 0 4px,
+    rgba(203, 255, 77, 0.1) 4px 8px
+  );
+}
+
+.update-ratio-legend {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--text-sub);
+}
+
+.update-ratio-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.update-ratio-swatch {
+  width: 8px;
+  height: 8px;
+  flex-shrink: 0;
+  border: 1px solid rgba(203, 255, 77, 0.45);
+}
+
+.update-ratio-swatch.delta {
+  background: var(--primary);
+}
+
+.update-ratio-swatch.reused {
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(203, 255, 77, 0.4) 0 2px,
+    rgba(203, 255, 77, 0.12) 2px 4px
+  );
+}
+
 .update-bar-track {
   height: 6px;
   background: rgba(255, 255, 255, 0.07);
@@ -152,7 +212,6 @@
   overflow: hidden;
 }
 
-.update-ratio-delta,
 .update-bar-fill {
   height: 100%;
   background: var(--primary);
