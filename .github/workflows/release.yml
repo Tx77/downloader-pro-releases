@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   prepare-release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.repository == 'Tx77/downloader-pro-releases' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -77,7 +77,7 @@ jobs:
 
   release:
     needs: [prepare-release]
-    if: always() && (needs.prepare-release.result == 'success' || needs.prepare-release.result == 'skipped')
+    if: github.repository == 'Tx77/downloader-pro-releases' && always() && (needs.prepare-release.result == 'success' || needs.prepare-release.result == 'skipped')
     strategy:
       fail-fast: false
       matrix:
@@ -174,7 +174,7 @@ jobs:
         run: node scripts/setup-dev-bins.mjs --platform ${{ matrix.bin_platform }} --verify-only --strict-lgpl
 
       - name: Run unit tests
-        run: node --test tests/runtime-phase-b.test.mjs tests/i18n-phase-c.test.mjs tests/updater-phase-d.test.mjs tests/hls-sniffer.test.mjs tests/hls-downloader.test.mjs tests/download-progress.test.mjs
+        run: node --test tests/runtime-phase-b.test.mjs tests/i18n-phase-c.test.mjs tests/updater-phase-d.test.mjs tests/hls-sniffer.test.mjs tests/hls-downloader.test.mjs tests/download-progress.test.mjs tests/playlist.test.mjs tests/video-title.test.mjs
 
       - name: Typecheck & build Electron app
         run: pnpm run build
@@ -192,9 +192,11 @@ jobs:
           pnpm exec electron-builder --${{ matrix.platform }} --${{ matrix.arch }} --publish never
 
       - name: Upload installer artifacts
+        if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
           name: downloader-pro-${{ matrix.bin_platform }}-dist
+          retention-days: 3
           path: |
             dist/*.exe
             dist/*.dmg
