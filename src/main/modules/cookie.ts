@@ -1,4 +1,5 @@
 import { app, safeStorage } from 'electron'
+import { randomUUID } from 'crypto'
 import fs from 'fs'
 import os from 'os'
 import { join } from 'path'
@@ -124,7 +125,7 @@ export function cleanupStaleTempCookieFiles(): void {
     const tmpDir = os.tmpdir()
     const entries = fs.readdirSync(tmpDir)
     for (const name of entries) {
-      if (/^yt-dlp-cookies-\d+\.txt$/.test(name)) {
+      if (/^yt-dlp-cookies-\d+(?:-[a-f0-9-]+)?\.txt$/i.test(name)) {
         try {
           fs.unlinkSync(join(tmpDir, name))
         } catch {
@@ -163,7 +164,7 @@ export const createCookieFile = (rawCookie: string): string | null => {
       }
     })
 
-    const tempPath = join(os.tmpdir(), `yt-dlp-cookies-${Date.now()}.txt`)
+    const tempPath = join(os.tmpdir(), `yt-dlp-cookies-${Date.now()}-${randomUUID().slice(0, 8)}.txt`)
     fs.writeFileSync(tempPath, lines.join('\n'), { encoding: 'utf8', mode: 0o600 })
     console.log('[Cookie] Temp file created')
     return tempPath

@@ -31,12 +31,25 @@ import {
   pickMaxActiveEta,
   type ProgressTrackerState
 } from '../../shared/download-progress'
+import {
+  buildBatchTaskTitle,
+  deduplicateBatchTitles,
+  formatPlaylistQualitySelector,
+  joinSaveSubfolder,
+  type DownloadOutputFormat,
+  type PlaylistData
+} from '../../shared/playlist-types'
 import type { RuntimeSection } from '../../shared/runtime-types'
 import { isVersionNewer, type UpdateStatus } from '../../shared/updater-types'
 import './assets/base.css'
 import './assets/App.css'
 import { Toast, type ToastItem } from './components/Toast'
-import { ConfirmModal, type SubtitleOptions } from './components/ConfirmModal'
+import {
+  ConfirmModal,
+  type ConfirmBatchPayload,
+  type ConfirmSinglePayload,
+  type SubtitleOptions
+} from './components/ConfirmModal'
 import {
   ConfirmHlsModal,
   type HlsVideo,
@@ -68,6 +81,8 @@ interface DownloadTask {
   log: string
   files: string[]
   subtitleOptions?: SubtitleOptions
+  customTitle?: string
+  outputFormat?: DownloadOutputFormat
   kind?: 'ytdlp' | 'hls'
   m3u8Url?: string
   referer?: string
@@ -154,9 +169,26 @@ function toMb(raw: string): string {
 function detectPlatform(rawUrl: string): string | null {
   const lower = rawUrl.trim().toLowerCase()
   if (!lower) return null
-  if (lower.includes('bilibili.com') || lower.includes('b23.tv')) return 'BILIBILI'
-  if (lower.includes('youtube.com') || lower.includes('youtu.be')) return 'YOUTUBE'
-  if (/^https?:\/\//.test(lower)) return 'WEB / HLS'
+  if (lower.includes('bilibili.com') || lower.includes('b23.tv')) {
+    if (
+      /\/(?:lists|list)\//.test(lower) ||
+      lower.includes('collectiondetail') ||
+      lower.includes('seriesdetail') ||
+      lower.includes('favlist') ||
+      lower.includes('medialist') ||
+      /\/(?:bangumi|cheese)\/play\/ss\d+/.test(lower)
+    ) {
+      return 'BILIBILI · PLAYLIST'
+    }
+    return 'BILIBILI'
+  }
+  if (lower.includes('youtube.com') || lower.includes('youtu.be')) {
+    if (/youtube\.com\/playlist\?/.test(lower)) {
+      return 'YOUTUBE · PLAYLIST'
+    }
+    return 'YOUTUBE'
+  }
+  if (/https?:\/\//.test(lower)) return 'WEB / HLS'
   return null
 }
 
@@ -220,6 +252,8 @@ function App(): JSX.Element {
   const [isAnalyzing, setIsAnalyzing] = useState(false)
   const [videoData, setVideoData] = useState<any>(null)
   const [isModalOpen, setIsModalOpen] = useState(false)
+  const [playlistData, setPlaylistData] = useState<PlaylistData | null>(null)
+  const [isLoadingPlaylistHint, setIsLoadingPlaylistHint] = useState(false)
   const [toasts, setToasts] = useState<ToastItem[]>([])
   const toastSeqRef = useRef(0)
 
@@ -584,7 +618,9 @@ function App(): JSX.Element {
       task.isAudioOnly,
       sessData,
       task.id,
-      task.subtitleOptions
+      task.subtitleOptions,
+      task.customTitle,
+      task.outputFormat
     )
   }
 
@@ -626,10 +662,16 @@ function App(): JSX.Element {
 
     setIsAnalyzing(true)
     setVideoData(null)
+    setPlaylistData(null)
     try {
       const data = await window.electron.analyzeUrl({ url: url.trim(), sessData })
-      setVideoData(data)
-      setIsModalOpen(true)
+      if (data?.kind === 'playlist' && data.playlist) {
+        setPlaylistData(data.playlist)
+        setIsModalOpen(true)
+      } else {
+        setVideoData(data)
+        setIsModalOpen(true)
+      }
     } catch (err) {
       setGlobalLogs((prev) =>
         [...prev, t('downloads.parseErrorLog', { err: String(err) })].slice(-100)
@@ -638,6 +680,106 @@ function App(): JSX.Element {
     } finally {
       setIsAnalyzing(false)
     }
+  }
+
+  const handleLoadPlaylistHint = async (playlistUrl: string) => {
+    if (isLoadingPlaylistHint) return
+    setIsLoadingPlaylistHint(true)
+    try {
+      const data = await window.electron.analyzePlaylist({ url: playlistUrl, sessData })
+      if (!data || !data.items?.length) {
+        showToastMsg(t('downloads.playlistLoadFailedToast'), 'error')
+        return
+      }
+      setPlaylistData(data)
+      setIsModalOpen(true)
+    } catch (err) {
+      const reason = cleanIpcError(err)
+      showToastMsg(reason || t('downloads.playlistLoadFailedToast'), 'error')
+      setGlobalLogs((prev) =>
+        [...prev, t('downloads.parseErrorLog', { err: reason || String(err) })].slice(-100)
+      )
+    } finally {
+      setIsLoadingPlaylistHint(false)
+    }
+  }
+
+  const handleConfirmBatch = ({
+    playlist,
+    items,
+    mediaMode,
+    qualityPreset,
+    videoContainer,
+    audioFormat,
+    subtitleOptions,
+    folderName,
+    createSubfolder,
+    prefixIndex,
+    savePath: overrideSavePath
+  }: ConfirmBatchPayload) => {
+    setIsModalOpen(false)
+    if (!playlist || !items.length) return
+
+    const baseDir = overrideSavePath || savePath
+    const targetSavePath = createSubfolder
+      ? joinSaveSubfolder(baseDir, folderName || playlist.title)
+      : baseDir
+    const isAudio = mediaMode === 'audio'
+    const formatId = isAudio ? null : formatPlaylistQualitySelector(qualityPreset)
+    const outputFormat: DownloadOutputFormat = isAudio
+      ? { audioFormat }
+      : { videoContainer }
+    const ext =
+      subtitleOptions.mode === 'subtitle-only'
+        ? subtitleOptions.format
+        : isAudio
+          ? audioFormat
+          : videoContainer
+
+    const rawTitles = items.map((item) =>
+      buildBatchTaskTitle(item.title, item.index, playlist.items.length, prefixIndex)
+    )
+    const finalTitles = deduplicateBatchTitles(rawTitles)
+
+    const newTasks: DownloadTask[] = items.map((item, idx) => {
+      const finalTitle = finalTitles[idx]
+      return {
+        id: crypto.randomUUID(),
+        url: item.url,
+        title: finalTitle,
+        customTitle: finalTitle,
+        status: 'queued',
+        percent: 0,
+        totalSize: t('downloads.waiting'),
+        formatId,
+        isAudioOnly: isAudio,
+        savePath: targetSavePath,
+        ext,
+        log: t('downloads.queuedLog'),
+        files: [],
+        subtitleOptions,
+        outputFormat
+      }
+    })
+
+    setTasks((prev) => [...prev, ...newTasks])
+    setUrl('')
+    setPlaylistData(null)
+    setVideoData(null)
+    showToastMsg(
+      newTasks.length > 1
+        ? t('downloads.hlsAddedQueueBatch', { count: newTasks.length })
+        : t('downloads.hlsAddedQueueSingle')
+    )
+    setGlobalLogs((prev) =>
+      [
+        ...prev,
+        t('downloads.playlistQueuedLog', {
+          title: folderName || playlist.title,
+          count: newTasks.length
+        })
+      ].slice(-100)
+    )
   }
 
   const fallbackToHlsSniff = async () => {
@@ -712,13 +854,16 @@ function App(): JSX.Element {
     )
   }
 
-  const handleConfirmDownload = ({
+  const handleConfirmSingle = ({
+    mediaMode,
     formatId,
-    subtitleOptions
-  }: {
-    formatId: string | null
-    subtitleOptions: SubtitleOptions
-  }) => {
+    videoContainer,
+    audioFormat,
+    subtitleOptions,
+    title,
+    titleEdited,
+    savePath: overrideSavePath
+  }: ConfirmSinglePayload) => {
     setIsModalOpen(false)
 
     const selectedFormat = formatId
@@ -728,26 +873,39 @@ function App(): JSX.Element {
       return showToastMsg(t('downloads.formatInvalid'), 'error')
     }
 
+    const isAudio = mediaMode === 'audio'
+    const finalTitle = title.trim() || videoData?.title || 'video'
+    const outputFormat: DownloadOutputFormat | undefined = isAudio
+      ? audioFormat
+        ? { audioFormat }
+        : undefined
+      : { videoContainer }
+
     const newTask: DownloadTask = {
       id: crypto.randomUUID(),
-      url: url.trim(),
-      title: videoData?.title || url.trim(),
+      url: videoData?.resolvedUrl || url.trim(),
+      title: finalTitle,
+      customTitle: titleEdited ? finalTitle : undefined,
       status: 'queued',
       percent: 0,
       totalSize: t('downloads.waiting'),
       formatId,
-      isAudioOnly: mode === 'audio',
-      savePath,
+      isAudioOnly: isAudio,
+      savePath: overrideSavePath || savePath,
       ext:
         subtitleOptions.mode === 'subtitle-only'
           ? subtitleOptions.format
-          : selectedFormat?.ext || (mode === 'audio' ? 'mp3' : 'mp4'),
+          : isAudio
+            ? audioFormat || selectedFormat?.ext || 'mp3'
+            : videoContainer,
       log: t('downloads.queuedLog'),
       files: [],
-      subtitleOptions
+      subtitleOptions,
+      outputFormat
     }
 
     setTasks((prev) => [...prev, newTask])
+    setPlaylistData(null)
     showToastMsg(t('downloads.hlsAddedQueueSingle'))
     setUrl('')
   }
@@ -932,6 +1090,8 @@ function App(): JSX.Element {
         log: patch.log,
         files: [],
         subtitleOptions: task.subtitleOptions,
+        customTitle: task.customTitle,
+        outputFormat: task.outputFormat,
         kind: task.kind,
         m3u8Url: patch.m3u8Url,
         referer: patch.referer,
@@ -1638,7 +1798,7 @@ function App(): JSX.Element {
                   <Sparkles size={12} /> {t('downloads.directAnalysisBtn')}
                 </button>
 
-                {detectedPlatform === 'BILIBILI' && !sessData && (
+                {detectedPlatform?.startsWith('BILIBILI') && !sessData && (
                   <div className="bili-alert-strip">
                     <span>{t('downloads.biliUnauth')}</span>
                     <button
@@ -2595,9 +2755,18 @@ function App(): JSX.Element {
       {/* === Modals & Toast === */}
       <ConfirmModal
         isOpen={isModalOpen}
-        onClose={() => setIsModalOpen(false)}
-        onConfirm={handleConfirmDownload}
-        data={videoData}
+        onClose={() => {
+          setIsModalOpen(false)
+          setPlaylistData(null)
+        }}
+        onConfirmSingle={handleConfirmSingle}
+        onConfirmBatch={handleConfirmBatch}
+        videoData={videoData}
+        playlistData={playlistData}
+        collections={videoData?.collections}
+        playlistHintUrl={videoData?.playlistHintUrl}
+        isLoadingPlaylist={isLoadingPlaylistHint}
+        onLoadPlaylistHint={handleLoadPlaylistHint}
         mode={mode}
         savePath={savePath}
       />

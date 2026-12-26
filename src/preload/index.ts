@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import { electronAPI } from '@electron-toolkit/preload'
 import type { NetworkConfig } from '../shared/app-meta'
+import type { DownloadOutputFormat } from '../shared/playlist-types'
 import type { UiLocale } from '../shared/i18n-types'
 import type {
   UpdateDownloadOptions,
@@ -36,11 +37,15 @@ const api = {
   saveNetworkConfig: (patch: Partial<NetworkConfig>) =>
     ipcRenderer.invoke('save-network-config', patch),
   selectFolder: () => ipcRenderer.invoke('select-folder'),
+  selectDownloadFolderOnce: (defaultPath?: string) =>
+    ipcRenderer.invoke('select-download-folder-once', defaultPath),
   selectAnalysisFolder: () => ipcRenderer.invoke('select-analysis-folder'),
   showItemInFolder: (filePath: string) => ipcRenderer.invoke('show-item-in-folder', filePath),
   getFileSize: (filePath: string) => ipcRenderer.invoke('get-file-size', filePath),
   openLoginWindow: () => ipcRenderer.invoke('open-login-window'),
   analyzeUrl: (args: { url: string; sessData: string }) => ipcRenderer.invoke('analyze-url', args),
+  analyzePlaylist: (args: { url: string; sessData: string }) =>
+    ipcRenderer.invoke('analyze-playlist', args),
 
   // 🔎 通用 HLS 嗅探兜底（yt-dlp 无 extractor 的站点）
   analyzeUrlHls: (args: { url: string; proxy?: string }) =>
@@ -67,7 +72,9 @@ const api = {
     isAudioOnly: boolean,
     sessData: string,
     id: string,
-    subtitleOptions?: SubtitleOptions
+    subtitleOptions?: SubtitleOptions,
+    customTitle?: string,
+    outputFormat?: DownloadOutputFormat
   ) => {
     ipcRenderer.send('start-download', {
       url,
@@ -76,7 +83,9 @@ const api = {
       isAudioOnly,
       sessData,
       id,
-      subtitleOptions
+      subtitleOptions,
+      customTitle,
+      outputFormat
     })
   },
 

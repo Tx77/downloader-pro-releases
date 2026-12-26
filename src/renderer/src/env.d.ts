@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 import { ElectronAPI } from '@electron-toolkit/preload'
 import type { NetworkConfig } from '../../shared/app-meta'
+import type { DownloadOutputFormat, PlaylistData } from '../../shared/playlist-types'
 import type {
   AnalysisOutputLanguage,
   TranslationTargetLanguage,
@@ -238,6 +239,7 @@ declare global {
         error?: string
       }>
       selectFolder: () => Promise<string | null>
+      selectDownloadFolderOnce: (defaultPath?: string) => Promise<string | null>
       selectAnalysisFolder: () => Promise<string | null>
       showItemInFolder: (filePath: string) => Promise<boolean>
       getFileSize: (filePath: string) => Promise<number>
@@ -245,6 +247,7 @@ declare global {
 
       // 解析
       analyzeUrl: (args: { url: string; sessData: string }) => Promise<any>
+      analyzePlaylist: (args: { url: string; sessData: string }) => Promise<PlaylistData>
       parseSubtitleFile: (filePath: string) => Promise<SubtitleSegment[]>
 
       // 🔎 通用 HLS 嗅探兜底
@@ -292,7 +295,9 @@ declare global {
         isAudioOnly: boolean,
         sessData: string,
         id: string,
-        subtitleOptions?: SubtitleOptions
+        subtitleOptions?: SubtitleOptions,
+        customTitle?: string,
+        outputFormat?: DownloadOutputFormat
       ) => void
 
       cancelDownload: (id: string) => Promise<boolean>

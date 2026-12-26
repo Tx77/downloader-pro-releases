@@ -77,6 +77,29 @@
   white-space: nowrap;
 }
 
+.hls-page-title-input {
+  width: 100%;
+  min-width: 0;
+  background-color: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  color: var(--bone);
+  font-size: 13px;
+  font-weight: 600;
+  padding: 5px 8px;
+  outline: none;
+  transition: border-color 0.14s, background-color 0.14s;
+}
+
+.hls-page-title-input:hover {
+  border-color: var(--border-strong);
+}
+
+.hls-page-title-input:focus {
+  border-color: var(--primary);
+  background-color: var(--bg-dark);
+}
+
 .hls-page-meta {
   font-family: var(--font-mono);
   font-size: 11px;
@@ -187,6 +210,30 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   margin-bottom: 4px;
+}
+
+.hls-item-title-input {
+  width: 100%;
+  min-width: 0;
+  background-color: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  color: var(--bone);
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 3px 7px;
+  margin-bottom: 5px;
+  outline: none;
+  transition: border-color 0.14s, background-color 0.14s;
+}
+
+.hls-item-title-input:hover {
+  border-color: var(--border-strong);
+}
+
+.hls-item-title-input:focus {
+  border-color: var(--primary);
+  background-color: var(--bg-dark);
 }
 
 .hls-item-meta {

@@ -19,6 +19,11 @@ import {
   shouldShareCookieForStream,
   splitElectronFetchHeaders
 } from './hls-sniffer-utils'
+import {
+  extractHtmlTitleSignals,
+  isUnusableTitle,
+  resolveBestVideoTitle
+} from './video-title-utils'
 
 /**
  * 通用 HLS 嗅探兜底
@@ -38,6 +43,8 @@ import {
 
 /** 嗅探到第一个流之后，再收集候选的时间（过滤前置广告流） */
 const CANDIDATE_GRACE_MS = 2500
+/** 捕获流后若 dom-ready 或有效标题尚未就绪，最多额外等待的时长 */
+const TITLE_READY_WAIT_MS = 2500
 const SNIFF_TIMEOUT_MS = 30000
 /** 主文档加载完成后若迟迟未发起 .m3u8 网络请求，尽快改走 DOM/HTML 配置兜底 */
 const DOM_FALLBACK_WAIT_MS = 4500
@@ -394,20 +401,113 @@ function buildVideos(
   }))
 }
 
+interface PageDomTitleSignals {
+  documentTitle?: string
+  ogTitle?: string
+  twitterTitle?: string
+  metaTitle?: string
+  siteName?: string
+  playerTitle?: string
+  headingTitle?: string
+}
+
+interface ExtractedPageMeta {
+  streams: string[]
+  configStreams: string[]
+  thumbnail: string
+  html: string
+  domSignals: PageDomTitleSignals
+}
+
+const EXTRACT_PAGE_META_SCRIPT = `(() => {
+  const clean = (v) => String(v || '').replace(/[\\s\\u00A0]+/g, ' ').trim();
+  const metaContent = (selectors) => {
+    for (const sel of selectors) {
+      const el = document.querySelector(sel);
+      if (el) {
+        const val = clean(el.getAttribute('content'));
+        if (val) return val;
+      }
+    }
+    return '';
+  };
+  const isVisible = (el) => {
+    if (!el || typeof el.getBoundingClientRect !== 'function') return false;
+    if (el.closest('header, nav, footer, aside')) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+  const pickPlayerTitle = () => {
+    const dp = document.querySelector('.dplayer[data-config]');
+    if (dp) {
+      try {
+        const cfg = JSON.parse(dp.getAttribute('data-config') || '{}');
+        const c = clean((cfg.video && (cfg.video.title || cfg.video.name)) || cfg.title);
+        if (c) return c;
+      } catch (e) {}
+    }
+    const videos = document.querySelectorAll('video');
+    for (const v of videos) {
+      for (const attr of ['title', 'aria-label', 'data-title', 'data-name']) {
+        const val = clean(v.getAttribute(attr));
+        if (val) return val;
+      }
+    }
+    return '';
+  };
+  const pickHeadingTitle = () => {
+    const groups = [
+      'main h1, article h1, [role="main"] h1',
+      '.video-title, .entry-title, .post-title, .article-title, h1[class*="title" i]',
+      'h1'
+    ];
+    for (const sel of groups) {
+      const nodes = document.querySelectorAll(sel);
+      for (const el of nodes) {
+        if (!isVisible(el)) continue;
+        const text = clean(el.textContent);
+        if (text) return text;
+      }
+    }
+    return '';
+  };
+  return {
+    html: document.documentElement ? document.documentElement.outerHTML : '',
+    domSignals: {
+      documentTitle: clean(document.title),
+      ogTitle: metaContent(['meta[property="og:title"]', 'meta[name="og:title"]']),
+      twitterTitle: metaContent(['meta[name="twitter:title"]', 'meta[property="twitter:title"]']),
+      metaTitle: metaContent(['meta[name="title"]', 'meta[name="dc.title"]']),
+      siteName: metaContent(['meta[property="og:site_name"]', 'meta[name="application-name"]']),
+      playerTitle: pickPlayerTitle(),
+      headingTitle: pickHeadingTitle()
+    }
+  };
+})()`
+
 /**
  * 页面自己会同时给出 H.264 和 H.265 两个流（也可能有相关推荐/广告流、或懒加载未发起请求的流）。
- * 优先提取播放器配置中的地址作为正片标记，同时收集 HTML 中出现的全部 .m3u8 作为候选兜底。
+ * 优先提取播放器配置中的地址作为正片标记，同时收集 HTML 中出现的全部 .m3u8 作为候选兜底，
+ * 并顺带采集 DOM 可见标题信号（og:title / twitter:title / 播放器属性 / 正文 h1 / document.title）。
  */
-async function extractPageMeta(
-  win: BrowserWindow
-): Promise<{ streams: string[]; configStreams: string[]; thumbnail: string }> {
+async function extractPageMeta(win: BrowserWindow): Promise<ExtractedPageMeta> {
+  const empty: ExtractedPageMeta = {
+    streams: [],
+    configStreams: [],
+    thumbnail: '',
+    html: '',
+    domSignals: {}
+  }
   try {
-    if (win.isDestroyed()) return { streams: [], configStreams: [], thumbnail: '' }
-    const html = (await Promise.race([
-      win.webContents.executeJavaScript('document.documentElement.outerHTML', true),
-      delay(4000).then(() => '')
-    ])) as string
-    if (!html) return { streams: [], configStreams: [], thumbnail: '' }
+    if (win.isDestroyed()) return empty
+    const snapshot = (await Promise.race([
+      win.webContents.executeJavaScript(EXTRACT_PAGE_META_SCRIPT, true),
+      delay(4000).then(() => null)
+    ])) as { html?: string; domSignals?: PageDomTitleSignals } | null
+    const html = String(snapshot?.html || '')
+    if (!html) return empty
 
     const streams = extractM3u8UrlsFromHtml(html)
     const configStreams = extractConfigM3u8UrlsFromHtml(html)
@@ -417,9 +517,15 @@ async function extractPageMeta(
       (html.match(/<meta[^>]+content=["']([^"']+)["'][^>]*property=["']og:image["']/i) || [])[1] ||
       ''
 
-    return { streams, configStreams, thumbnail }
+    return {
+      streams,
+      configStreams,
+      thumbnail,
+      html,
+      domSignals: snapshot?.domSignals || {}
+    }
   } catch {
-    return { streams: [], configStreams: [], thumbnail: '' }
+    return empty
   }
 }
 
@@ -624,9 +730,30 @@ export async function sniffHls(
     let mainFrameFailed = false
     let mainFrameLoadedAt = 0
     let userClosedWindow = false
+    let domReady = false
+    let latestEventTitle = ''
+    let challengeActive = false
+
+    const recordEventTitle = (raw: string) => {
+      if (challengeActive || !win || win.isDestroyed()) return
+      const currentUrl = win.webContents.getURL() || pageUrl
+      const candidate = String(raw || '').trim()
+      if (candidate && !isUnusableTitle(candidate, currentUrl)) {
+        latestEventTitle = candidate
+      }
+    }
 
     win.on('closed', () => {
       userClosedWindow = true
+    })
+    win.webContents.on('dom-ready', () => {
+      domReady = true
+      if (win && !win.isDestroyed()) {
+        recordEventTitle(win.webContents.getTitle())
+      }
+    })
+    win.webContents.on('page-title-updated', (_e, newTitle) => {
+      recordEventTitle(newTitle)
     })
     win.webContents.on('did-fail-load', (_e, errorCode, errorDesc, _validatedUrl, isMainFrame) => {
       if (errorCode === -3 || !isMainFrame) return
@@ -635,6 +762,10 @@ export async function sniffHls(
     })
     win.webContents.on('did-finish-load', () => {
       if (!mainFrameLoadedAt) mainFrameLoadedAt = Date.now()
+      domReady = true
+      if (!latestEventTitle && win && !win.isDestroyed()) {
+        recordEventTitle(win.webContents.getTitle())
+      }
     })
 
     win.loadURL(pageUrl, { userAgent: effectiveUa }).catch((e: any) => {
@@ -644,18 +775,25 @@ export async function sniffHls(
       }
     })
 
-    // 等到"有候选 + 静默收集窗口结束"，或提前遇到主文档失败/人机验证/DOM 兜底命中。
+    // 等到"有候选 + 静默收集窗口结束 + DOM/标题就绪（带上限）"，或提前遇到主文档失败/人机验证/DOM 兜底命中。
     let lastKick = 0
     let lastChallengeCheck = 0
-    let challengeActive = false
     let challengeShown = false
     let domFallbackTried = false
-    let prefetchedMeta: { streams: string[]; configStreams: string[]; thumbnail: string } | null = null
+    let prefetchedMeta: ExtractedPageMeta | null = null
 
     while (Date.now() < deadline) {
       await delay(200)
       if (userClosedWindow) break
-      if (candidates.length && Date.now() - firstHitAt >= CANDIDATE_GRACE_MS) break
+      if (
+        candidates.length &&
+        Date.now() - firstHitAt >= CANDIDATE_GRACE_MS &&
+        ((domReady && Boolean(latestEventTitle)) ||
+          mainFrameFailed ||
+          Date.now() - firstHitAt >= CANDIDATE_GRACE_MS + TITLE_READY_WAIT_MS)
+      ) {
+        break
+      }
       if (mainFrameFailed && !candidates.length && !challengeActive) break
 
       if (!candidates.length && Date.now() - lastChallengeCheck >= 600) {
@@ -677,6 +815,8 @@ export async function sniffHls(
         }
         if (challengeActive) {
           challengeActive = false
+          domReady = false
+          latestEventTitle = ''
           mainFrameLoadedAt = Date.now()
           deadline = Date.now() + timeoutMs
           if (win && !win.isDestroyed()) {
@@ -752,21 +892,27 @@ export async function sniffHls(
     }
 
     const finalPageUrl = (!win.isDestroyed() && win.webContents.getURL()) || pageUrl
+    const liveWebContentsTitle = !win.isDestroyed() ? win.webContents.getTitle() : ''
 
-    let title = ''
-    try {
-      if (!win.isDestroyed()) {
-        title = await Promise.race([
-          win.webContents.executeJavaScript('document.title'),
-          delay(3000).then(() => '')
-        ])
-      }
-    } catch {
-      title = ''
-    }
-
-    // 优先用页面自己的播放器配置（正片），并合并懒加载未触发网络的页面流与 og:image 缩略图
-    const meta = prefetchedMeta ?? (await extractPageMeta(win))
+    // 优先用页面自己的播放器配置（正片），并合并懒加载未触发网络的页面流、og:image 缩略图与多源标题信号。
+    // 若预抓取的 DOM 快照尚无可用标题，则重新抓取一次以避免复用 SPA 标题写入前的过期快照。
+    const prefetchedHasUsableTitle = Boolean(
+      prefetchedMeta &&
+        [
+          prefetchedMeta.domSignals.playerTitle,
+          prefetchedMeta.domSignals.ogTitle,
+          prefetchedMeta.domSignals.twitterTitle,
+          prefetchedMeta.domSignals.headingTitle,
+          prefetchedMeta.domSignals.metaTitle,
+          prefetchedMeta.domSignals.documentTitle
+        ].some(
+          (t) => t && !isUnusableTitle(t, finalPageUrl, prefetchedMeta?.domSignals.siteName)
+        )
+    )
+    const meta =
+      prefetchedMeta && (prefetchedHasUsableTitle || !domReady)
+        ? prefetchedMeta
+        : await extractPageMeta(win)
     const prioritizedConfig = meta.configStreams.length ? meta.configStreams : meta.streams
     const configPaths = new Set(prioritizedConfig.map(pathOf).filter(Boolean))
 
@@ -808,7 +954,24 @@ export async function sniffHls(
           hasEndList: true
         }))
 
-    const pageTitle = String(title || '').trim() || finalPageUrl
+    const htmlSignals = extractHtmlTitleSignals(meta.html)
+    const pageTitle = resolveBestVideoTitle({
+      jsonLdVideoTitle: htmlSignals.jsonLdVideoTitle,
+      jsonLdArticleTitle: htmlSignals.jsonLdArticleTitle,
+      playerTitle: meta.domSignals.playerTitle || htmlSignals.playerTitle,
+      ogTitle: meta.domSignals.ogTitle || htmlSignals.ogTitle,
+      twitterTitle: meta.domSignals.twitterTitle || htmlSignals.twitterTitle,
+      headingTitle: meta.domSignals.headingTitle || htmlSignals.headingTitle,
+      metaTitle: meta.domSignals.metaTitle || htmlSignals.metaTitle,
+      documentTitle:
+        meta.domSignals.documentTitle ||
+        latestEventTitle ||
+        liveWebContentsTitle ||
+        htmlSignals.documentTitle,
+      siteName: meta.domSignals.siteName || htmlSignals.siteName,
+      pageUrl: finalPageUrl,
+      mediaUrl: fallback[0]?.url
+    })
     const videos = buildVideos(fallback, pageTitle, configPaths)
 
     if (!videos.length) {

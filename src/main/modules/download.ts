@@ -5,6 +5,7 @@ import * as fs from 'fs/promises'
 import { getBinaryPath, getJsRuntimeArgs, getProxyArgsAsync } from './utils'
 import { createCookieFile, cleanupCookieFile } from './cookie'
 import { spawnManaged, killProcessTree } from './process-utils'
+import { escapeYtdlpOutputTemplate, sanitizeDownloadFileStem } from './video-title-utils'
 import iconv from 'iconv-lite' // ⚠️ 必须引用
 
 const activeDownloads = new Map<string, ChildProcess>()
@@ -183,11 +184,12 @@ export function setupDownloadHandlers(mainWindow: BrowserWindow) {
     return false
   })
 
-  ipcMain.on('start-download', async (_event, { id, url, formatId, savePath, isAudioOnly, sessData, subtitleOptions }) => {
+  ipcMain.on('start-download', async (_event, { id, url, formatId, savePath, isAudioOnly, sessData, subtitleOptions, customTitle, outputFormat }) => {
     const ytDlpPath = getBinaryPath('yt-dlp')
     const ffmpegPath = getBinaryPath('ffmpeg')
 
     console.log(`[Download] Start: ${url}`)
+    await fs.mkdir(savePath, { recursive: true }).catch(() => undefined)
     const cookieFilePath = createCookieFile(sessData)
     const proxyArgs = await getProxyArgsAsync(url)
 
@@ -195,12 +197,17 @@ export function setupDownloadHandlers(mainWindow: BrowserWindow) {
     taskStartedAt.set(id, Date.now())
     lastProgress.set(id, { percent: 0, totalSize: '计算中...' })
 
+    const outputTemplate =
+      typeof customTitle === 'string' && customTitle.trim()
+        ? `${escapeYtdlpOutputTemplate(sanitizeDownloadFileStem(customTitle))}.%(ext)s`
+        : '%(title)s.%(ext)s'
+
     const args = [
       url,
       '--ffmpeg-location',
       ffmpegPath,
       '-o',
-      join(savePath, '%(title)s.%(ext)s'),
+      join(savePath, outputTemplate),
       '--no-playlist',
       '--rm-cache-dir',
       // 关键参数：强制换行，利于正则解析
@@ -234,16 +241,28 @@ export function setupDownloadHandlers(mainWindow: BrowserWindow) {
       }
     }
 
+    const videoContainer = outputFormat?.videoContainer === 'mkv' ? 'mkv' : 'mp4'
+    const validAudioFormats = new Set(['mp3', 'm4a', 'flac', 'opus'])
+    const hasCustomAudioFormat =
+      typeof outputFormat?.audioFormat === 'string' &&
+      validAudioFormats.has(outputFormat.audioFormat)
+    const audioFormat = hasCustomAudioFormat ? outputFormat.audioFormat : 'mp3'
+
     if (subtitleOptions?.mode === 'subtitle-only') {
       args.push('--skip-download')
     } else if (isAudioOnly && formatId && formatId !== 'best') {
-      args.push('-f', formatId)
+      if (hasCustomAudioFormat) {
+        args.push('-f', formatId, '-x', '--audio-format', audioFormat)
+      } else {
+        args.push('-f', formatId)
+      }
     } else if (isAudioOnly) {
-      args.push('-x', '--audio-format', 'mp3')
+      args.push('-x', '--audio-format', audioFormat)
     } else if (formatId) {
-      args.push('-f', `${formatId}+bestaudio/best`, '--merge-output-format', 'mp4')
+      const formatSelector = /[+/[\]]/.test(formatId) ? formatId : `${formatId}+bestaudio/best`
+      args.push('-f', formatSelector, '--merge-output-format', videoContainer)
     } else {
-      args.push('-f', 'bestvideo+bestaudio/best', '--merge-output-format', 'mp4')
+      args.push('-f', 'bestvideo+bestaudio/best', '--merge-output-format', videoContainer)
     }
 
     const downloadProcess = spawnManaged(ytDlpPath, args)

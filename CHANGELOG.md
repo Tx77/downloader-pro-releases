@@ -4,6 +4,22 @@ All notable changes to **Downloader Pro** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-26
+
+### Added
+- **Unified Single-Layer Download Confirmation Modal & Bilibili Collection Batch Downloading**:
+  - Merged single-video and collection/playlist confirmation into one unified `ConfirmModal` panel that automatically opens in **Batch** mode for Bilibili collections (`ugc_season`), series, multi-part (`分P`) videos, favorites, bangumi/cheese seasons, and YouTube playlists — with top-bar tabs to switch between collections and single video (`Single Video`) when both exist.
+  - Added full independent **Batch** and **Single** controls for Video/Audio mode switching, video quality cap (`Auto Best / 4K / 1080P / 720P / 480P`) & container (`MP4 / MKV`), audio output format (`MP3 / M4A / FLAC / OPUS`), subtitle options (`Off / With Media / Subtitles Only`, language presets, manual/auto, `SRT / VTT`), and **one-time save folder override** (`select-download-folder-once`, leaving global default `downloadPath` untouched).
+  - Added episode selection toolbar with default select-all, invert, `Shift+Click` range selection, range expression input (e.g. `1-10, 15`), title search & filter selection, optional collection subfolder creation with live path preview, and zero-padded filename numbering (`01 - Title`).
+- **Smart Video Title Extraction & Editable Filenames**:
+  - Added `src/main/modules/video-title-utils.ts` to extract cleaner titles from JSON-LD, player config, OpenGraph, and headings when generic extractors return unusable titles, and added inline filename editing in `ConfirmModal` and `ConfirmHlsModal`.
+- **Tests**:
+  - Added `tests/playlist.test.mjs` and `tests/video-title.test.mjs`.
+
+### Fixed
+- **Concurrent Cookie Temp File Collisions (`cookie.ts`)**:
+  - Added a random UUID suffix to temporary Netscape cookie files so concurrent batch downloads never overwrite or prematurely unlink each other's cookies.
+
 ## [1.1.1] - 2026-12-12
 
 ### Fixed

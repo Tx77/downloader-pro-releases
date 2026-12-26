@@ -60,14 +60,18 @@ interface ElectronAPI {
   getCookie: () => Promise<string>
   setCookie: (val: string) => Promise<boolean>
   selectFolder: () => Promise<string | null>
+  selectDownloadFolderOnce: (defaultPath?: string) => Promise<string | null>
   showItemInFolder: (filePath: string) => Promise<boolean>
   openLoginWindow: () => Promise<string | null>
   analyzeUrl: (args: { url: string; sessData: string }) => Promise<any>
+  analyzePlaylist: (args: { url: string; sessData: string }) => Promise<any>
   parseSubtitleFile: (filePath: string) => Promise<any[]>
   startDownload: (
     url: string, formatId: string | null, savePath: string,
     isAudioOnly: boolean, sessData: string, id: string,
-    subtitleOptions?: SubtitleOptions
+    subtitleOptions?: SubtitleOptions,
+    customTitle?: string,
+    outputFormat?: { videoContainer?: 'mp4' | 'mkv'; audioFormat?: 'mp3' | 'm4a' | 'flac' | 'opus' }
   ) => void
   cancelDownload: (id: string) => Promise<boolean>
   deleteLocalFile: (filePath: string, title: string, ext: string) => Promise<boolean>

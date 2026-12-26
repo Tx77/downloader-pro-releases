@@ -44,6 +44,8 @@ export function ConfirmHlsModal({
 }: ConfirmHlsModalProps): JSX.Element | null {
   const { t } = useTranslation()
   const [selected, setSelected] = useState<string[]>([])
+  const [pageTitleInput, setPageTitleInput] = useState('')
+  const [editedTitles, setEditedTitles] = useState<Record<string, string>>({})
   const [prevOpenData, setPrevOpenData] = useState<{ isOpen: boolean; data: HlsSniffData | null }>({
     isOpen: false,
     data: null
@@ -52,16 +54,31 @@ export function ConfirmHlsModal({
     setPrevOpenData({ isOpen, data })
     if (!isOpen || !data) {
       setSelected([])
+      setPageTitleInput('')
+      setEditedTitles({})
     } else {
       const fromConfig = data.videos.filter((v) => v.fromConfig).map((v) => v.id)
       setSelected(fromConfig.length ? fromConfig : data.videos.map((v) => v.id))
+      setPageTitleInput(data.pageTitle || '')
+      const map: Record<string, string> = {}
+      for (const v of data.videos) {
+        map[v.id] = v.title
+      }
+      setEditedTitles(map)
     }
   }
 
   const handleConfirm = useCallback(() => {
     if (!data || selected.length === 0) return
-    onConfirm(data.videos.filter((v) => selected.includes(v.id)))
-  }, [data, selected, onConfirm])
+    onConfirm(
+      data.videos
+        .filter((v) => selected.includes(v.id))
+        .map((v) => ({
+          ...v,
+          title: (editedTitles[v.id] ?? v.title).trim() || v.title
+        }))
+    )
+  }, [data, selected, editedTitles, onConfirm])
 
   useEffect(() => {
     if (!isOpen) return
@@ -70,6 +87,7 @@ export function ConfirmHlsModal({
         e.preventDefault()
         onClose()
       } else if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.altKey) {
+        if (e.isComposing || e.keyCode === 229) return
         e.preventDefault()
         handleConfirm()
       }
@@ -87,6 +105,34 @@ export function ConfirmHlsModal({
     setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
 
   const toggleAll = () => setSelected(allSelected ? [] : videos.map((v) => v.id))
+
+  const handlePageTitleChange = (nextBase: string) => {
+    const oldBase = pageTitleInput
+    setPageTitleInput(nextBase)
+    if (videos.length === 1) {
+      const single = videos[0]
+      setEditedTitles((prev) => ({ ...prev, [single.id]: nextBase }))
+      return
+    }
+    setEditedTitles((prev) => {
+      const next = { ...prev }
+      const prefix = `${oldBase} · `
+      for (const v of videos) {
+        const cur = prev[v.id] ?? v.title
+        if (oldBase && cur.startsWith(prefix)) {
+          next[v.id] = `${nextBase} · ${cur.slice(prefix.length)}`
+        }
+      }
+      return next
+    })
+  }
+
+  const handleVideoTitleChange = (id: string, value: string) => {
+    setEditedTitles((prev) => ({ ...prev, [id]: value }))
+    if (videos.length === 1) {
+      setPageTitleInput(value)
+    }
+  }
 
   let host = ''
   try {
@@ -133,9 +179,14 @@ export function ConfirmHlsModal({
             </div>
           )}
           <div className="hls-source-text">
-            <div className="hls-page-title" title={data.pageTitle}>
-              {data.pageTitle}
-            </div>
+            <input
+              type="text"
+              className="hls-page-title-input"
+              value={pageTitleInput}
+              onChange={(e) => handlePageTitleChange(e.target.value)}
+              placeholder={t('modals.confirmHls.titlePlaceholder')}
+              title={pageTitleInput || data.pageTitle}
+            />
             <div className="hls-page-meta">
               <span className="hls-meta-inline">
                 <Link2 size={12} />
@@ -170,9 +221,21 @@ export function ConfirmHlsModal({
                   {isSel ? '■' : ''}
                 </span>
                 <div className="hls-item-body">
-                  <div className="hls-item-title" title={v.title}>
-                    {v.title}
-                  </div>
+                  {videos.length > 1 ? (
+                    <input
+                      type="text"
+                      className="hls-item-title-input"
+                      value={editedTitles[v.id] ?? v.title}
+                      onClick={(e) => e.stopPropagation()}
+                      onChange={(e) => handleVideoTitleChange(v.id, e.target.value)}
+                      placeholder={t('modals.confirmHls.titlePlaceholder')}
+                      title={editedTitles[v.id] ?? v.title}
+                    />
+                  ) : (
+                    <div className="hls-item-title" title={editedTitles[v.id] ?? v.title}>
+                      {editedTitles[v.id] ?? v.title}
+                    </div>
+                  )}
                   <div className="hls-item-meta">
                     <span className="hls-meta-inline">
                       <Clock size={11} />

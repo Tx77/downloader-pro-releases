@@ -1,4 +1,4 @@
-import { ipcMain, dialog, BrowserWindow, shell, app } from 'electron'
+import { ipcMain, dialog, BrowserWindow, shell, app, session } from 'electron'
 import Store from 'electron-store'
 import * as fs from 'fs/promises'
 import { join, dirname, resolve as resolvePath } from 'path'
@@ -11,11 +11,28 @@ import {
   setStoredCookie,
   migrateLegacyPlainCookie
 } from './cookie'
-import { getNetworkConfig, saveNetworkConfig } from './network-config'
+import { getElectronProxyConfig, getNetworkConfig, saveNetworkConfig } from './network-config'
 import { spawnManaged } from './process-utils'
 import { L } from './main-i18n'
 import { cleanupHlsCacheEntries } from './hls-downloader'
 import { compareYtdlpFormats, formatYtdlpSizeLabel } from './ytdlp-format-utils'
+import {
+  extractHtmlTitleSignals,
+  isUnusableTitle,
+  resolveBestVideoTitle
+} from './video-title-utils'
+import {
+  buildPlaylistFromYtdlpJson,
+  classifyPlaylistUrl,
+  extractFirstUrl
+} from './playlist-utils'
+import {
+  fetchBilibiliFavPlaylist,
+  fetchBilibiliSeasonPlaylist,
+  fetchBilibiliSeriesPlaylist,
+  fetchBilibiliViewCollections
+} from './bilibili-playlist'
+import type { PlaylistData } from '../../shared/playlist-types'
 
 const store = new Store()
 
@@ -90,6 +107,52 @@ const getQualityString = (f: any): string => {
 
   if (f.vcodec && f.vcodec !== 'none') return L('未知画质', 'Unknown quality')
   return L('仅音频', 'Audio only')
+}
+
+const MAX_GENERIC_TITLE_HTML_BYTES = 262_144
+
+async function fetchHtmlForGenericTitle(targetUrl: string): Promise<string> {
+  if (!/^https?:\/\//i.test(targetUrl)) return ''
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 3500)
+  try {
+    const dlSession = session.fromPartition('persist:hls-sniff')
+    await dlSession.setProxy(getElectronProxyConfig()).catch(() => undefined)
+    const res = await dlSession.fetch(targetUrl, {
+      redirect: 'follow',
+      signal: controller.signal
+    })
+    if (!res.ok) return ''
+    const contentType = String(res.headers.get('content-type') || '').toLowerCase()
+    if (!contentType.includes('text/html') && !contentType.includes('application/xhtml')) {
+      return ''
+    }
+    if (!res.body || typeof res.body.getReader !== 'function') {
+      const text = await res.text()
+      return text.slice(0, MAX_GENERIC_TITLE_HTML_BYTES)
+    }
+    const reader = res.body.getReader()
+    const chunks: Uint8Array[] = []
+    let total = 0
+    while (total < MAX_GENERIC_TITLE_HTML_BYTES) {
+      const { done, value } = await reader.read()
+      if (done || !value) break
+      const remaining = MAX_GENERIC_TITLE_HTML_BYTES - total
+      if (value.byteLength > remaining) {
+        chunks.push(value.subarray(0, remaining))
+        total += remaining
+        await reader.cancel().catch(() => undefined)
+        break
+      }
+      chunks.push(value)
+      total += value.byteLength
+    }
+    return Buffer.concat(chunks.map((c) => Buffer.from(c))).toString('utf8')
+  } catch {
+    return ''
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 export function setupIpcHandlers(mainWindow: BrowserWindow) {
@@ -169,6 +232,15 @@ export function setupIpcHandlers(mainWindow: BrowserWindow) {
   // 分析专用 — 不污染 downloadPath（修复 article 目录嵌套 bug）
   ipcMain.handle('select-analysis-folder', async () => {
     const { filePaths } = await dialog.showOpenDialog({ properties: ['openDirectory'] })
+    return filePaths[0] || null
+  })
+
+  // 单次下载目录选择 — 仅本次下载生效，不修改全局 downloadPath
+  ipcMain.handle('select-download-folder-once', async (_event, defaultPath?: string) => {
+    const { filePaths } = await dialog.showOpenDialog({
+      properties: ['openDirectory'],
+      ...(defaultPath ? { defaultPath } : {})
+    })
     return filePaths[0] || null
   })
 
@@ -398,15 +470,171 @@ export function setupIpcHandlers(mainWindow: BrowserWindow) {
     return ok
   })
 
-  // --- 核心解析逻辑 ---
-  ipcMain.handle('analyze-url', async (_event, { url, sessData }) => {
+  const runYtdlpFlatPlaylist = async (
+    targetUrl: string,
+    sessData: string
+  ): Promise<PlaylistData> => {
     const ytDlpPath = getBinaryPath('yt-dlp')
     const cookieFilePath = createCookieFile(sessData)
-    const proxyArgs = await getProxyArgsAsync(url)
+    const proxyArgs = await getProxyArgsAsync(targetUrl)
 
     return new Promise((resolve, reject) => {
       const args = [
-        url,
+        targetUrl,
+        '-J',
+        '--flat-playlist',
+        '--yes-playlist',
+        '--playlist-end',
+        '500',
+        '--rm-cache-dir',
+        '--socket-timeout',
+        '15',
+        '--retries',
+        '1',
+        '--user-agent',
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        ...getJsRuntimeArgs(),
+        ...proxyArgs
+      ]
+      if (cookieFilePath) args.push('--cookies', cookieFilePath)
+
+      const child = spawnManaged(ytDlpPath, args)
+      const stdoutChunks: Buffer[] = []
+      let stderrData = ''
+      let settled = false
+
+      const finish = (fn: () => void) => {
+        if (settled) return
+        settled = true
+        cleanupCookieFile(cookieFilePath)
+        fn()
+      }
+
+      child.stdout?.on('data', (data) => {
+        stdoutChunks.push(Buffer.isBuffer(data) ? data : Buffer.from(data))
+      })
+      child.stderr?.on('data', (data) => {
+        stderrData += String(data)
+      })
+      child.on('error', (err) => {
+        finish(() =>
+          reject(
+            err?.message ||
+              L('无法启动播放列表解析进程', 'Failed to start playlist parser process')
+          )
+        )
+      })
+      child.on('close', (code) => {
+        finish(() => {
+          if (code !== 0) {
+            reject(stderrData || L('播放列表解析异常退出', 'Playlist parser exited unexpectedly'))
+            return
+          }
+          try {
+            const stdoutText = Buffer.concat(stdoutChunks).toString('utf8')
+            const json = JSON.parse(stdoutText)
+            const playlist = buildPlaylistFromYtdlpJson(json, targetUrl)
+            if (!playlist || playlist.items.length === 0) {
+              reject(L('未在合集或播放列表中找到可下载视频', 'No downloadable videos found in playlist'))
+              return
+            }
+            resolve(playlist)
+          } catch (e) {
+            console.error('Playlist JSON Parse Error:', e)
+            reject(
+              L('播放列表解析失败: 返回数据格式错误', 'Playlist parse failed: invalid JSON output')
+            )
+          }
+        })
+      })
+    })
+  }
+
+  const analyzePlaylistUrl = async (rawUrl: string, sessData: string): Promise<PlaylistData> => {
+    const cleanedUrl = extractFirstUrl(rawUrl)
+    const classified = classifyPlaylistUrl(cleanedUrl)
+
+    if (classified.kind === 'bilibili-season' && classified.mid && classified.sid) {
+      const apiPlaylist = await fetchBilibiliSeasonPlaylist({
+        mid: classified.mid,
+        seasonId: classified.sid,
+        sourceUrl: cleanedUrl,
+        currentBvid: classified.bvid,
+        sessData
+      }).catch(() => null)
+      if (apiPlaylist && apiPlaylist.items.length > 0) return apiPlaylist
+    } else if (classified.kind === 'bilibili-series' && classified.mid && classified.sid) {
+      const apiPlaylist = await fetchBilibiliSeriesPlaylist({
+        mid: classified.mid,
+        seriesId: classified.sid,
+        sourceUrl: cleanedUrl,
+        currentBvid: classified.bvid,
+        sessData
+      }).catch(() => null)
+      if (apiPlaylist && apiPlaylist.items.length > 0) return apiPlaylist
+    } else if (classified.kind === 'bilibili-list' && classified.mid && classified.sid) {
+      const seasonPlaylist = await fetchBilibiliSeasonPlaylist({
+        mid: classified.mid,
+        seasonId: classified.sid,
+        sourceUrl: cleanedUrl,
+        currentBvid: classified.bvid,
+        sessData
+      }).catch(() => null)
+      if (seasonPlaylist && seasonPlaylist.items.length > 0) return seasonPlaylist
+
+      const seriesPlaylist = await fetchBilibiliSeriesPlaylist({
+        mid: classified.mid,
+        seriesId: classified.sid,
+        sourceUrl: cleanedUrl,
+        currentBvid: classified.bvid,
+        sessData
+      }).catch(() => null)
+      if (seriesPlaylist && seriesPlaylist.items.length > 0) return seriesPlaylist
+    } else if (classified.kind === 'bilibili-favlist' && classified.fid) {
+      const favPlaylist = await fetchBilibiliFavPlaylist({
+        mediaId: classified.fid,
+        sourceUrl: cleanedUrl,
+        sessData
+      }).catch(() => null)
+      if (favPlaylist && favPlaylist.items.length > 0) return favPlaylist
+    }
+
+    return runYtdlpFlatPlaylist(cleanedUrl, sessData)
+  }
+
+  ipcMain.handle('analyze-playlist', async (_event, { url, sessData }) => {
+    const cleanedUrl = extractFirstUrl(url)
+    return analyzePlaylistUrl(cleanedUrl, sessData)
+  })
+
+  // --- 核心解析逻辑 ---
+  ipcMain.handle('analyze-url', async (_event, { url, sessData }) => {
+    const cleanedUrl = extractFirstUrl(url)
+    const classified = classifyPlaylistUrl(cleanedUrl)
+
+    if (classified.isExplicitPlaylist) {
+      const playlist = await analyzePlaylistUrl(cleanedUrl, sessData)
+      return { kind: 'playlist', playlist }
+    }
+
+    const collectionsPromise: Promise<PlaylistData[]> =
+      classified.kind === 'bilibili-video' && (classified.bvid || classified.aid)
+        ? fetchBilibiliViewCollections({
+            bvid: classified.bvid,
+            aid: classified.aid,
+            page: classified.page,
+            sourceUrl: cleanedUrl,
+            sessData
+          }).catch(() => [])
+        : Promise.resolve([])
+
+    const ytDlpPath = getBinaryPath('yt-dlp')
+    const cookieFilePath = createCookieFile(sessData)
+    const proxyArgs = await getProxyArgsAsync(cleanedUrl)
+
+    return new Promise((resolve, reject) => {
+      const args = [
+        cleanedUrl,
         '-J',
         '--no-playlist',
         '--rm-cache-dir',
@@ -422,62 +650,142 @@ export function setupIpcHandlers(mainWindow: BrowserWindow) {
       if (cookieFilePath) args.push('--cookies', cookieFilePath)
 
       const child = spawnManaged(ytDlpPath, args)
-      let stdoutData = ''
+      const stdoutChunks: Buffer[] = []
       let stderrData = ''
+      let settled = false
+
+      const finish = (fn: () => void) => {
+        if (settled) return
+        settled = true
+        cleanupCookieFile(cookieFilePath)
+        fn()
+      }
 
       child.stdout?.on('data', (data) => {
-        stdoutData += data
+        stdoutChunks.push(Buffer.isBuffer(data) ? data : Buffer.from(data))
       })
       child.stderr?.on('data', (data) => {
-        stderrData += data
+        stderrData += String(data)
+      })
+      child.on('error', (err) => {
+        finish(() =>
+          reject(err?.message || L('解析进程启动失败', 'Failed to start parser process'))
+        )
       })
 
       child.on('close', (code) => {
-        cleanupCookieFile(cookieFilePath)
+        finish(async () => {
+          if (code === 0) {
+            try {
+              const stdoutData = Buffer.concat(stdoutChunks).toString('utf8')
+              let json = JSON.parse(stdoutData)
 
-        if (code === 0) {
-          try {
-            const json = JSON.parse(stdoutData)
-
-            const durationSec = Number(json.duration) || 0
-
-            const formats = json.formats
-              .filter((f: any) => f.ext !== 'mhtml')
-              .sort((a: any, b: any) => compareYtdlpFormats(a, b))
-              .map((f: any) => {
-                const sizeStr = formatYtdlpSizeLabel(f, durationSec, formatBytes, {
-                  unknown: L('未知', 'Unknown'),
-                  unknownHls: L('未知（分段流）', 'Unknown (HLS)')
-                })
-                const resolutionStr = getQualityString(f)
-
-                return {
-                  format_id: f.format_id,
-                  ext: f.ext,
-                  resolution: resolutionStr,
-                  quality: f.quality,
-                  filesize: sizeStr,
-                  vcodec: f.vcodec,
-                  acodec: f.acodec, // ✅ 新增：ConfirmModal 用来区分 audio/video
-                  abr: f.abr,
-                  tbr: f.tbr || 0
+              if (json && json._type === 'playlist' && Array.isArray(json.entries)) {
+                if (
+                  json.entries.length > 1 ||
+                  (json.entries.length === 1 && !Array.isArray(json.entries[0]?.formats))
+                ) {
+                  const playlist = buildPlaylistFromYtdlpJson(json, cleanedUrl)
+                  if (playlist && playlist.items.length > 0) {
+                    resolve({ kind: 'playlist', playlist })
+                    return
+                  }
+                } else if (json.entries.length === 1 && Array.isArray(json.entries[0]?.formats)) {
+                  json = json.entries[0]
                 }
-              })
+              }
 
-            resolve({
-              title: json.title,
-              thumbnail: json.thumbnail,
-              duration: json.duration_string,
-              formats,
-              subtitles: extractSubtitleTracks(json)
-            })
-          } catch (e) {
-            console.error('JSON Parse Error:', e)
-            reject(L('解析失败: 返回数据格式错误', 'Parse failed: invalid JSON output'))
+              const durationSec = Number(json.duration) || 0
+              const rawTitle = String(json.title || json.fulltitle || '').trim()
+              const extractorKey = String(json.extractor_key || json.extractor || '').toLowerCase()
+              const effectivePageUrl = String(json.webpage_url || cleanedUrl || '').trim()
+              let finalTitle = rawTitle
+
+              if (extractorKey === 'generic') {
+                const needsHtmlEnrich =
+                  isUnusableTitle(rawTitle, effectivePageUrl) ||
+                  /\s[-|—–_::·»«/]\s/.test(rawTitle)
+                const html = needsHtmlEnrich ? await fetchHtmlForGenericTitle(effectivePageUrl) : ''
+                const htmlSignals = html ? extractHtmlTitleSignals(html) : {}
+                finalTitle = resolveBestVideoTitle({
+                  ...htmlSignals,
+                  documentTitle: htmlSignals.documentTitle || rawTitle,
+                  pageUrl: effectivePageUrl,
+                  mediaUrl: typeof json.url === 'string' ? json.url : undefined
+                })
+              } else if (isUnusableTitle(rawTitle, effectivePageUrl)) {
+                finalTitle = resolveBestVideoTitle({
+                  documentTitle: rawTitle,
+                  pageUrl: effectivePageUrl
+                })
+              }
+
+              const rawFormats = Array.isArray(json.formats) ? json.formats : []
+              const formats = rawFormats
+                .filter((f: any) => f.ext !== 'mhtml')
+                .sort((a: any, b: any) => compareYtdlpFormats(a, b))
+                .map((f: any) => {
+                  const sizeStr = formatYtdlpSizeLabel(f, durationSec, formatBytes, {
+                    unknown: L('未知', 'Unknown'),
+                    unknownHls: L('未知（分段流）', 'Unknown (HLS)')
+                  })
+                  const resolutionStr = getQualityString(f)
+
+                  return {
+                    format_id: f.format_id,
+                    ext: f.ext,
+                    resolution: resolutionStr,
+                    quality: f.quality,
+                    filesize: sizeStr,
+                    vcodec: f.vcodec,
+                    acodec: f.acodec, // ✅ 新增：ConfirmModal 用来区分 audio/video
+                    abr: f.abr,
+                    tbr: f.tbr || 0
+                  }
+                })
+
+              let collections = await collectionsPromise
+              if (collections.length === 0 && classified.kind === 'bilibili-video') {
+                const resolvedClassified = classifyPlaylistUrl(effectivePageUrl)
+                if (
+                  resolvedClassified.kind === 'bilibili-video' &&
+                  (resolvedClassified.bvid || resolvedClassified.aid) &&
+                  (resolvedClassified.bvid !== classified.bvid ||
+                    resolvedClassified.aid !== classified.aid)
+                ) {
+                  collections = await fetchBilibiliViewCollections({
+                    bvid: resolvedClassified.bvid,
+                    aid: resolvedClassified.aid,
+                    page: resolvedClassified.page ?? classified.page,
+                    sourceUrl: effectivePageUrl,
+                    sessData
+                  }).catch(() => [])
+                }
+              }
+
+              resolve({
+                kind: 'video',
+                resolvedUrl: effectivePageUrl,
+                title: finalTitle,
+                rawTitle,
+                titleOverridden: Boolean(finalTitle && finalTitle !== rawTitle),
+                thumbnail: json.thumbnail,
+                duration: json.duration_string,
+                formats,
+                subtitles: extractSubtitleTracks(json),
+                ...(collections.length > 0 ? { collections } : {}),
+                ...(classified.playlistHintUrl
+                  ? { playlistHintUrl: classified.playlistHintUrl }
+                  : {})
+              })
+            } catch (e) {
+              console.error('JSON Parse Error:', e)
+              reject(L('解析失败: 返回数据格式错误', 'Parse failed: invalid JSON output'))
+            }
+          } else {
+            reject(stderrData || L('解析进程异常退出', 'Parser process exited unexpectedly'))
           }
-        } else {
-          reject(stderrData || L('解析进程异常退出', 'Parser process exited unexpectedly'))
-        }
+        })
       })
     })
   })
